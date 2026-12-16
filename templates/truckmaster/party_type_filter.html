@@ -1,0 +1,7 @@
+<label class="form-label" for="party-type-filter">Party Type</label>
+<select class="form-select" name="party_type" id="party-type-filter">
+  <option value="">All party types</option>
+  {% for code, label in party_types %}
+    <option value="{{ code }}" {% if party_type == code %}selected{% endif %}>{{ label }}</option>
+  {% endfor %}
+</select>

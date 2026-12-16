@@ -35,9 +35,11 @@
       <div class="text-danger small">{{ row.description.errors }}</div>
     </div>
     <div class="col-sm-3">
-      <label class="form-label" for="{{ row.vendor_name.id_for_label }}">Vendor</label>
-      {{ row.vendor_name }}
-      <div class="text-danger small">{{ row.vendor_name.errors }}</div>
+      <label class="form-label" for="{{ row.expense_party.id_for_label }}">Expense Party</label>
+      {{ row.expense_party }}
+      {% if row.expense_party.help_text %}<small class="text-muted">{{ row.expense_party.help_text }}</small>{% endif %}
+      <a class="small" href="{% url 'tm-party-form' %}" target="_blank" rel="noopener">Add party</a>
+      <div class="text-danger small">{{ row.expense_party.errors }}</div>
     </div>
     <div class="col-sm-3">
       <label class="form-label" for="{{ row.bill_number.id_for_label }}">Bill No</label>
