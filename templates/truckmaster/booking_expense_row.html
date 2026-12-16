@@ -1,0 +1,63 @@
+<fieldset class="border rounded p-3 mb-3" data-expense-row>
+  <legend class="visually-hidden">Truck expense</legend>
+  {% if not hide_remove %}
+    <div class="d-flex justify-content-end mb-2" data-remove-wrap>
+      <button type="button" class="btn btn-sm btn-link text-danger p-0" data-remove>Remove</button>
+    </div>
+  {% endif %}
+  {% if row.non_field_errors %}
+    <div class="text-danger mb-2">{{ row.non_field_errors }}</div>
+  {% endif %}
+  <div class="row g-3">
+    <div class="col-sm-4">
+      <label class="form-label" for="{{ row.expense_date.id_for_label }}">Date{% if row.expense_date.field.required %} *{% endif %}</label>
+      {{ row.expense_date }}
+      <div class="text-danger small">{{ row.expense_date.errors }}</div>
+    </div>
+    <div class="col-sm-4">
+      <label class="form-label" for="{{ row.category.id_for_label }}">Category *</label>
+      {{ row.category }}
+      <div class="text-danger small">{{ row.category.errors }}</div>
+      <div class="mt-2" data-custom-category hidden>
+        <label class="form-label" for="{{ row.custom_category.id_for_label }}">Expense name *</label>
+        {{ row.custom_category }}
+        <div class="text-danger small">{{ row.custom_category.errors }}</div>
+      </div>
+    </div>
+    <div class="col-sm-4">
+      <label class="form-label" for="{{ row.amount.id_for_label }}">Amount (&#8377;) *</label>
+      {{ row.amount }}
+      <div class="text-danger small">{{ row.amount.errors }}</div>
+    </div>
+    <div class="col-sm-6">
+      <label class="form-label" for="{{ row.description.id_for_label }}">Description</label>
+      {{ row.description }}
+      <div class="text-danger small">{{ row.description.errors }}</div>
+    </div>
+    <div class="col-sm-3">
+      <label class="form-label" for="{{ row.vendor_name.id_for_label }}">Vendor</label>
+      {{ row.vendor_name }}
+      <div class="text-danger small">{{ row.vendor_name.errors }}</div>
+    </div>
+    <div class="col-sm-3">
+      <label class="form-label" for="{{ row.bill_number.id_for_label }}">Bill No</label>
+      {{ row.bill_number }}
+      <div class="text-danger small">{{ row.bill_number.errors }}</div>
+    </div>
+    <div class="col-sm-4">
+      <label class="form-label" for="{{ row.payment_mode.id_for_label }}">Payment Mode{% if row.payment_mode.field.required %} *{% endif %}</label>
+      {{ row.payment_mode }}
+      <div class="text-danger small">{{ row.payment_mode.errors }}</div>
+    </div>
+    <div class="col-sm-4">
+      <label class="form-label" for="{{ row.attachment.id_for_label }}">Attachment</label>
+      {{ row.attachment }}
+      <div class="text-danger small">{{ row.attachment.errors }}</div>
+    </div>
+    <div class="col-12">
+      <label class="form-label" for="{{ row.remarks.id_for_label }}">Remarks</label>
+      {{ row.remarks }}
+      <div class="text-danger small">{{ row.remarks.errors }}</div>
+    </div>
+  </div>
+</fieldset>

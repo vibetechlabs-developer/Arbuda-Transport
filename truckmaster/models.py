@@ -175,14 +175,7 @@ class Party(SoftDeleteMixin, AuditMixin):
 
 class Booking(SoftDeleteMixin, AuditMixin):
     STATUS_CHOICES = (
-        ("draft", "Draft"),
         ("confirmed", "Confirmed"),
-        ("truck_assigned", "Truck Assigned"),
-        ("loading_pending", "Loading Pending"),
-        ("in_transit", "In Transit"),
-        ("delivered", "Delivered"),
-        ("payment_pending", "Payment Pending"),
-        ("completed", "Completed"),
         ("cancelled", "Cancelled"),
     )
     RATE_TYPE_CHOICES = (
@@ -200,11 +193,14 @@ class Booking(SoftDeleteMixin, AuditMixin):
 
     company_id = models.ForeignKey(Company_user, on_delete=models.CASCADE)
     booking_no = models.CharField(max_length=30)
+    invoice_number = models.CharField(max_length=60, blank=True, default="")
     booking_date = models.DateField()
     party = models.ForeignKey(Party, on_delete=models.PROTECT, related_name="bookings")
     contact_number = models.CharField(max_length=20, blank=True, null=True)
     source_location = models.CharField(max_length=150)
     destination = models.CharField(max_length=150)
+    district = models.CharField(max_length=100, blank=True, default="")
+    taluka = models.CharField(max_length=100, blank=True, default="")
     loading_point = models.CharField(max_length=150, blank=True, null=True)
     unloading_point = models.CharField(max_length=150, blank=True, null=True)
     material_description = models.CharField(max_length=200, blank=True, null=True)
@@ -221,7 +217,7 @@ class Booking(SoftDeleteMixin, AuditMixin):
     expected_delivery_date = models.DateField(blank=True, null=True)
     truck = models.ForeignKey(Truck, on_delete=models.SET_NULL, blank=True, null=True)
     driver = models.ForeignKey(Driver, on_delete=models.SET_NULL, blank=True, null=True)
-    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default="draft")
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default="confirmed")
     remarks = models.TextField(blank=True, null=True)
     attachment = models.FileField(upload_to="truckmaster/bookings/", blank=True, null=True)
 
@@ -403,6 +399,7 @@ class ExpenseEntry(SoftDeleteMixin, AuditMixin):
     truck = models.ForeignKey(Truck, on_delete=models.SET_NULL, blank=True, null=True)
     driver = models.ForeignKey(Driver, on_delete=models.SET_NULL, blank=True, null=True)
     trip = models.ForeignKey(Trip, on_delete=models.SET_NULL, blank=True, null=True)
+    booking = models.ForeignKey(Booking, on_delete=models.SET_NULL, related_name="expenses", blank=True, null=True)
     category = models.ForeignKey(ExpenseCategory, on_delete=models.PROTECT)
     description = models.CharField(max_length=255, blank=True, null=True)
     amount = money()

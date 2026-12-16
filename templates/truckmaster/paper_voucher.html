@@ -6,7 +6,7 @@
 <div class="sheet-head">
   <h1>{{ company_name }}</h1>
   <h2>{{ truck_no }}</h2>
-  <h2>{{ date_range }} &nbsp; VOUCHER - REPORT</h2>
+  <h2>{{ date_range }} &nbsp; VOUCHER REPORT</h2>
 </div>
 <table class="sheet">
   <tr>
@@ -17,7 +17,7 @@
   <tr>
     <td>{{ r.date|date:'d-m-Y' }}</td>
     <td class="{% if r.is_hold %}hold{% endif %}">{{ r.trip }}</td>
-    <td class="num">{{ r.weight|tm_amt }}</td>
+    <td class="num">{{ r.weight|tm_weight }}</td>
     <td class="num">{{ r.loading|tm_amt }}</td>
     <td class="num">{{ r.unloading|tm_amt }}</td>
     <td class="num">{{ r.labour|tm_amt }}</td>
@@ -28,9 +28,9 @@
     <td>{{ r.remark }}</td>
   </tr>
   {% endfor %}
-  <tr class="b">
+  <tr class="report-total">
     <td colspan="2">TOTAL</td>
-    <td class="num">{{ totals.weight|tm_amt:"0" }}</td>
+    <td class="num">{{ totals.weight|tm_weight:"0" }}</td>
     <td class="num">{{ totals.loading|tm_amt:"0" }}</td>
     <td class="num">{{ totals.unloading|tm_amt:"0" }}</td>
     <td class="num">{{ totals.labour|tm_amt:"0" }}</td>
@@ -41,7 +41,7 @@
     <td></td>
   </tr>
   <tr>
-    <td class="b">EXPENCESS</td><td>DAY</td><td class="num">{{ day_count }}</td>
+    <td class="b">EXPENSES</td><td>DAY</td><td class="num">{{ day_count }}</td>
     <td class="num">{{ day_exp|tm_amt }}</td><td colspan="5"></td>
     <td class="num">{{ day_exp|tm_amt:"0" }}</td><td></td>
   </tr>
@@ -66,7 +66,7 @@
     <td></td>
   </tr>
   {% endfor %}
-  <tr><td colspan="9"></td><td class="num b">{{ repair_labour_total|tm_amt:"0" }}</td><td></td></tr>
+  <tr><td colspan="9">Subtotal</td><td class="num b">{{ repair_labour_total|tm_amt:"0" }}</td><td></td></tr>
   <tr><td colspan="11" class="b">Repair &amp; Spare parts(Material)</td></tr>
   {% for m in parts_repairs %}
   <tr>
@@ -78,7 +78,7 @@
     <td></td>
   </tr>
   {% endfor %}
-  <tr><td colspan="9"></td><td class="num b">{{ parts_total|tm_amt:"0" }}</td><td></td></tr>
+  <tr><td colspan="9">Subtotal</td><td class="num b">{{ parts_total|tm_amt:"0" }}</td><td></td></tr>
   <tr><td colspan="11" class="b">Truck Expenses</td></tr>
   {% for e in truck_exp_rows %}
   <tr>
@@ -89,16 +89,32 @@
     <td></td>
   </tr>
   {% endfor %}
-  <tr><td colspan="9"></td><td class="num b">{{ truck_exp_total|tm_amt:"0" }}</td><td></td></tr>
+  <tr><td colspan="9">Subtotal</td><td class="num b">{{ truck_exp_total|tm_amt:"0" }}</td><td></td></tr>
   <tr>
     <td colspan="9" class="b">FAST TAG STATEMENT (BANK)</td>
     <td class="num b">{{ fastag_total|tm_amt:"0" }}</td>
     <td></td>
   </tr>
-  <tr class="b">
+  <tr class="report-total">
     <td colspan="9">NET TOTAL</td>
     <td class="num">{{ net|tm_amt:"0" }}</td>
     <td></td>
   </tr>
 </table>
+<div class="two"><div>
+<table class="sheet">
+  <tr><th>Code</th><th>Expense summary</th><th>Amount</th></tr>
+  {% for code, label, amount in voucher_summary %}
+  <tr><td>{{ code }}</td><td>{{ label }}</td><td class="num">{{ amount|tm_amt:"0" }}</td></tr>
+  {% endfor %}
+  <tr class="report-total"><td colspan="2">Total excluding FASTag</td><td class="num">{{ subtotal|tm_amt:"0" }}</td></tr>
+</table>
+</div><div>
+<table class="sheet">
+  <tr><th>Monthly expenses</th><th>Amount</th></tr>
+  <tr><td>Subtotal excluding FASTag</td><td class="num">{{ subtotal|tm_amt:"0" }}</td></tr>
+  <tr><td>FASTag</td><td class="num">{{ fastag_total|tm_amt:"0" }}</td></tr>
+  <tr class="report-total"><td>NET TOTAL</td><td class="num">{{ net|tm_amt:"0" }}</td></tr>
+</table>
+</div></div>
 {% endblock %}

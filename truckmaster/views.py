@@ -3,6 +3,7 @@ from calendar import monthrange
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
+from django import forms
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
@@ -39,7 +40,6 @@ from truckmaster.models import (
     Truck,
     TruckDocument,
     TruckLoan,
-    UnloadingEntry,
     Voucher,
 )
 from truckmaster.paper import (
@@ -51,7 +51,7 @@ from truckmaster.paper import (
     voucher_month_context,
 )
 from truckmaster.paper_pdf import invoice_statement_pdf, pnl_pdf, vakara_pdf, voucher_month_pdf
-from truckmaster.reports import company_header, export_rows, voucher_pdf
+from truckmaster.reports import company_header, company_profile_meta, export_rows, voucher_pdf
 from truckmaster.services import (
     actor,
     apply_payment_to_income,
@@ -94,6 +94,7 @@ def _company(request):
 def _base_ctx(request, **extra):
     company_id = _company(request)
     name, gst, address = company_header(company_id)
+    meta = company_profile_meta(company_id)
     ctx = {
         "tm_trucks": Truck.objects.for_company(company_id),
         "tm_drivers": Driver.objects.for_company(company_id),
@@ -101,17 +102,31 @@ def _base_ctx(request, **extra):
         "tm_path": request.path,
         "company_name": name,
         "company_gst": gst,
-        "company_address": address,
+        "company_address": meta["full_address"] or address,
+        "company_pan": meta["pan"],
     }
     ctx.update(extra)
+    obj = extra.get("obj")
+    if obj is not None and not obj.pk and request.method == "GET":
+        # New forms need the choice lists without the model's initial values.
+        ctx["obj"] = {
+            key: value for key, value in vars(type(obj)).items() if key.isupper()
+        }
     return ctx
 
 
 def _paper_urls(request, back_url):
-    path = request.get_full_path()
-    sep = "&" if "?" in path else "?"
-    pdf_url = path if "download=" in path else f"{path}{sep}download=1"
-    return {"back_url": back_url, "pdf_url": pdf_url}
+    params = request.GET.copy()
+    params["download"] = "1"
+    pdf_url = f"{request.path}?{params.urlencode()}"
+    params["download"] = "print"
+    return {"back_url": back_url, "pdf_url": pdf_url, "print_url": f"{request.path}?{params.urlencode()}"}
+
+
+def _report_pdf(request, response):
+    if request.GET.get("download") == "print":
+        response["Content-Disposition"] = response["Content-Disposition"].replace("attachment", "inline", 1)
+    return response
 
 
 def _paginate(request, qs, per_page=20):
@@ -186,6 +201,11 @@ def _export_if_requested(request, qs, filename, columns):
             val = obj
             for part in col[0].split("."):
                 val = getattr(val, part, "") if val is not None else ""
+                if callable(val):
+                    try:
+                        val = val()
+                    except TypeError:
+                        pass
             if hasattr(val, "strftime"):
                 val = val.strftime("%d-%m-%Y")
             row.append(val)
@@ -260,6 +280,22 @@ def _list_view(request, model, template, title, columns, search_fields, date_fie
     if extra:
         ctx.update(extra)
     return render(request, template, ctx)
+
+
+def _notify_same_day_trips(request, company_id, trip):
+    if not trip or not trip.truck_id or not trip.trip_date:
+        return
+    count = (
+        Trip.objects.for_company(company_id)
+        .filter(truck_id=trip.truck_id, trip_date=trip.trip_date)
+        .exclude(status="cancelled")
+        .count()
+    )
+    if count > 1:
+        messages.info(
+            request,
+            f"Note: {trip.truck.registration_no} now has {count} trips on {trip.trip_date.strftime('%d-%m-%Y')}.",
+        )
 
 
 def _assign_common(obj, request, company_id):
@@ -532,7 +568,6 @@ def party_list(request):
         ("contact_number", "Contact"),
         ("gstin", "GSTIN"),
         ("city", "City"),
-        ("contract.contract_no", "Linked Contract"),
     ]
     return _list_view(
         request,
@@ -558,7 +593,6 @@ def party_form(request, pk=None):
         obj.address = request.POST.get("address")
         obj.city = request.POST.get("city")
         obj.state = request.POST.get("state")
-        obj.contract_id = request.POST.get("contract") or None
         obj.notes = request.POST.get("notes")
         _assign_common(obj, request, company_id)
         try:
@@ -570,7 +604,7 @@ def party_form(request, pk=None):
     return render(
         request,
         "truckmaster/party_form.html",
-        _base_ctx(request, obj=obj, contracts=T_Contract.objects.filter(company_id_id=company_id)),
+        _base_ctx(request, obj=obj),
     )
 
 
@@ -594,13 +628,14 @@ def party_delete(request, pk):
 def booking_list(request):
     columns = [
         ("booking_no", "Booking No"),
+        ("invoice_number", "Invoice No"),
         ("booking_date", "Date"),
         ("party.name", "Party"),
         ("source_location", "From"),
         ("destination", "To"),
         ("truck.registration_no", "Truck"),
         ("total_freight", "Freight"),
-        ("status", "Status"),
+        ("get_status_display", "Status"),
     ]
     return _list_view(
         request,
@@ -608,27 +643,114 @@ def booking_list(request):
         "truckmaster/crud_list.html",
         "Truck Booking",
         columns,
-        ["booking_no", "source_location", "destination", "party__name"],
+        ["booking_no", "invoice_number", "source_location", "destination", "party__name"],
         "booking_date",
         reverse("tm-booking-form"),
         entity="booking",
     )
 
 
+class ExpenseEntryForm(forms.ModelForm):
+    """Shared truck expense form used both inline in bookings and on the standalone expense page."""
+
+    custom_category = forms.CharField(required=False, max_length=80, label="Expense name")
+    amount = forms.DecimalField(min_value=Decimal("0.01"), max_digits=14, decimal_places=2)
+    expense_date = forms.DateField(
+        required=False,
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
+    )
+
+    class Meta:
+        model = ExpenseEntry
+        fields = (
+            "expense_date", "category", "custom_category", "amount",
+            "description", "vendor_name", "bill_number",
+            "payment_mode", "attachment", "remarks",
+        )
+        labels = {
+            "expense_date": "Date",
+            "vendor_name": "Vendor",
+            "bill_number": "Bill No",
+            "payment_mode": "Payment Mode",
+        }
+        widgets = {"remarks": forms.Textarea(attrs={"rows": 2})}
+
+    def __init__(self, *args, company_id, for_booking=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.for_booking = for_booking
+        if not self.instance.pk:
+            self.initial.update(amount=None, payment_mode="")
+        self.fields["expense_date"].required = not for_booking
+        self.fields["payment_mode"].required = for_booking
+        self.fields["payment_mode"].choices = [("", "Select"), *ExpenseEntry.PAYMENT_MODES]
+        self.fields["category"].queryset = ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True)
+        self.fields["category"].empty_label = "Select"
+        for field in self.fields.values():
+            field.widget.attrs["class"] = "form-select" if isinstance(field.widget, forms.Select) else "form-control"
+
+    def clean_payment_mode(self):
+        return self.cleaned_data.get("payment_mode") or "cash"
+
+    def clean(self):
+        data = super().clean()
+        category = data.get("category")
+        if category and category.code == "other" and not (data.get("custom_category") or "").strip():
+            self.add_error("custom_category", "Enter a category name.")
+        return data
+
+    def save_entry(self, request, company_id, booking=None):
+        entry = self.save(commit=False)
+        if entry.category.code == "other":
+            name = " ".join(self.cleaned_data["custom_category"].split())
+            categories = ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True)
+            category = categories.filter(name__iexact=name).first()
+            if category is None:
+                category, _ = categories.get_or_create(
+                    code="custom_" + money_hash(name.casefold())[:32],
+                    defaults={"company_id_id": company_id, "name": name, "is_system": False},
+                )
+            entry.category = category
+        if booking is not None:
+            entry.booking = booking
+            entry.truck_id = booking.truck_id
+            entry.driver_id = booking.driver_id
+            entry.expense_date = entry.expense_date or booking.booking_date
+        entry.payment_mode = entry.payment_mode or "cash"
+        entry.duplicate_hash = money_hash(
+            company_id, entry.truck_id, entry.expense_date,
+            entry.category_id, entry.amount, entry.bill_number,
+        )
+        _assign_common(entry, request, company_id)
+        entry.save()
+        return entry
+
+
+BookingExpenses = forms.formset_factory(ExpenseEntryForm, extra=0)
+StandaloneExpenses = forms.formset_factory(ExpenseEntryForm, extra=1)
+
+
 @session_required
 def booking_form(request, pk=None):
     company_id = _company(request)
     obj = get_object_or_404(Booking.objects.for_company(company_id), pk=pk) if pk else Booking(company_id_id=company_id)
+    ensure_expense_categories(company_id)
+    submitted = request.method == "POST" and any(key.startswith("expenses-") for key in request.POST)
+    expenses = BookingExpenses(
+        request.POST if submitted else None, request.FILES if submitted else None,
+        prefix="expenses", form_kwargs={"company_id": company_id, "for_booking": True},
+    )
+    categories = list(ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True))
+    other_id = next((c.pk for c in categories if c.code == "other"), None)
     if request.method == "POST":
         obj.booking_date = parse_date(request.POST.get("booking_date"), timezone.localdate())
-        obj.party_id = request.POST.get("party")
+        obj.invoice_number = (request.POST.get("invoice_number") or "").strip()
+        obj.party_id = _int(request.POST.get("party"))
         obj.contact_number = request.POST.get("contact_number")
         obj.source_location = request.POST.get("source_location")
         obj.destination = request.POST.get("destination")
-        obj.loading_point = request.POST.get("loading_point")
-        obj.unloading_point = request.POST.get("unloading_point")
+        obj.district = request.POST.get("district", "").strip()
+        obj.taluka = request.POST.get("taluka", "").strip()
         obj.material_description = request.POST.get("material_description")
-        obj.material_category = request.POST.get("material_category")
         obj.total_weight = _dec(request.POST.get("total_weight"))
         obj.weight_unit = request.POST.get("weight_unit") or "MT"
         obj.freight_rate = _dec(request.POST.get("freight_rate"))
@@ -638,25 +760,59 @@ def booking_form(request, pk=None):
         obj.advance_amount = _dec(request.POST.get("advance_amount"))
         obj.balance_amount = d2(obj.total_freight - obj.advance_amount)
         obj.payment_mode = request.POST.get("payment_mode") or "cash"
-        obj.expected_loading_date = parse_date(request.POST.get("expected_loading_date"))
-        obj.expected_delivery_date = parse_date(request.POST.get("expected_delivery_date"))
-        obj.truck_id = request.POST.get("truck") or None
-        obj.driver_id = request.POST.get("driver") or None
+        obj.truck_id = _int(request.POST.get("truck")) or None
+        obj.driver_id = _int(request.POST.get("driver")) or None
         obj.remarks = request.POST.get("remarks")
         if request.FILES.get("attachment"):
             obj.attachment = request.FILES["attachment"]
         if not obj.booking_no:
             obj.booking_no = next_number(Booking, company_id, "booking_no", "BK")
-        if not obj.status:
-            obj.status = "draft"
+        posted_status = request.POST.get("status")
+        if pk and posted_status in ("confirmed", "cancelled"):
+            obj.status = posted_status
+        elif not obj.status or obj.status != "cancelled":
+            obj.status = "confirmed"
         _assign_common(obj, request, company_id)
+        valid = not submitted or expenses.is_valid()
+        rows = [form for form in expenses if form.has_changed()]
+        if rows:
+            for field, model in (("truck", Truck), ("driver", Driver)):
+                selected = getattr(obj, field + "_id")
+                if selected and not model.objects.for_company(company_id).filter(pk=selected).exists():
+                    messages.error(request, f"Select a valid booking {field}.")
+                    valid = False
+        if len(obj.invoice_number) > 60:
+            messages.error(request, "Invoice number must be 60 characters or fewer.")
+            valid = False
+        if len(obj.district) > 100 or len(obj.taluka) > 100:
+            messages.error(request, "District and taluka must each be 100 characters or fewer.")
+            valid = False
         try:
-            obj.save()
-            messages.success(request, f"Booking {obj.booking_no} saved. Freight {obj.total_freight}.")
-            return redirect("tm-booking-detail", pk=obj.id)
+            if valid:
+                with transaction.atomic():
+                    obj.save()
+                    for row in rows:
+                        row.save_entry(request, company_id, booking=obj)
+                created_trip = None
+                trip_warning = False
+                if obj.truck_id and obj.status != "cancelled" and not obj.trips.filter(is_deleted=False).exists():
+                    try:
+                        created_trip = create_trip_from_booking(obj, actor(request))
+                    except ValueError as exc:
+                        trip_warning = True
+                        messages.warning(request, f"Booking {obj.booking_no} saved, but trip was not created: {exc}")
+                if created_trip:
+                    messages.success(request, f"Booking {obj.booking_no} saved and Trip {created_trip.trip_no} created.")
+                    _notify_same_day_trips(request, company_id, created_trip)
+                elif not trip_warning:
+                    messages.success(request, f"Booking {obj.booking_no} saved. Freight {obj.total_freight}.")
+                return redirect("tm-booking-detail", pk=obj.id)
         except IntegrityError:
-            messages.error(request, "Could not save booking.")
-    return render(request, "truckmaster/booking_form.html", _base_ctx(request, obj=obj))
+            obj.pk = pk
+            messages.error(request, "Nothing was saved. Check for a duplicate booking or expense.")
+    return render(request, "truckmaster/booking_form.html", _base_ctx(
+        request, obj=obj, expenses=expenses, categories=categories, other_id=other_id,
+    ))
 
 
 @session_required
@@ -677,30 +833,21 @@ def booking_action(request, pk):
     obj = get_object_or_404(Booking.objects.for_company(company_id), pk=pk)
     action = request.POST.get("action")
     try:
-        if action == "confirm":
-            obj.status = "confirmed"
-            obj.save(update_fields=["status", "updated_at"])
-            messages.success(request, "Booking confirmed.")
-        elif action == "assign":
-            obj.truck_id = request.POST.get("truck") or obj.truck_id
-            obj.driver_id = request.POST.get("driver") or obj.driver_id
-            if not obj.truck_id:
-                raise ValueError("Select a truck.")
-            conflicts = find_overlap(
-                company_id,
-                obj.truck_id,
-                obj.driver_id,
-                obj.expected_loading_date or obj.booking_date,
-                obj.expected_delivery_date or obj.booking_date,
-            )
-            if conflicts:
-                raise ValueError(" ".join(conflicts))
-            obj.status = "truck_assigned"
-            obj.save()
-            messages.success(request, "Truck and driver assigned.")
-        elif action == "create_trip":
+        if action == "create_trip":
+            existing_trip = obj.trips.filter(is_deleted=False).first()
+            if existing_trip:
+                return redirect("tm-trip-detail", pk=existing_trip.id)
+            truck_id = _int(request.POST.get("truck"))
+            driver_id = _int(request.POST.get("driver"))
+            if truck_id:
+                obj.truck_id = truck_id
+            if driver_id:
+                obj.driver_id = driver_id
+            if truck_id or driver_id:
+                obj.save(update_fields=["truck", "driver", "updated_at"])
             trip = create_trip_from_booking(obj, actor(request))
             messages.success(request, f"Trip {trip.trip_no} created.")
+            _notify_same_day_trips(request, company_id, trip)
             return redirect("tm-trip-detail", pk=trip.id)
         elif action == "cancel":
             obj.status = "cancelled"
@@ -732,7 +879,7 @@ def booking_delete(request, pk):
 @session_required
 def trip_list(request):
     columns = [
-        ("trip_no", "Trip ID"),
+        ("trip_no", "Challan No."),
         ("trip_date", "Date"),
         ("truck.registration_no", "Truck"),
         ("driver.name", "Driver"),
@@ -761,7 +908,6 @@ def trip_form(request, pk=None):
     if request.method == "POST":
         obj.trip_date = parse_date(request.POST.get("trip_date"), timezone.localdate())
         obj.booking_id = request.POST.get("booking") or None
-        obj.round_trip_id = request.POST.get("round_trip") or None
         obj.direction = request.POST.get("direction") or "single"
         obj.sequence = _int(request.POST.get("sequence"), 1)
         obj.truck_id = request.POST.get("truck")
@@ -781,27 +927,25 @@ def trip_form(request, pk=None):
         obj.is_empty_return = request.POST.get("is_empty_return") == "on"
         obj.notes = request.POST.get("notes")
         obj.status = request.POST.get("status") or obj.status or "created"
-        if not obj.trip_no:
-            obj.trip_no = next_number(Trip, company_id, "trip_no", "TR")
-        conflicts = find_overlap(
-            company_id,
-            obj.truck_id,
-            obj.driver_id,
-            obj.trip_date,
-            parse_date(request.POST.get("end_date"), obj.trip_date),
-            exclude_trip_id=obj.id if obj.id else None,
-        )
-        if conflicts:
-            messages.error(request, " ".join(conflicts))
+        challan_no = (request.POST.get("trip_no") or "").strip()
+        obj.trip_no = challan_no
+        if not challan_no:
+            messages.error(request, "Challan No. is required.")
         else:
             _assign_common(obj, request, company_id)
-            obj.save()
-            recompute_trip_km(obj)
-            upsert_income_from_trip(obj, actor(request))
-            if obj.round_trip_id:
-                recompute_round_trip(obj.round_trip)
-            messages.success(request, f"Trip {obj.trip_no} saved.")
-            return redirect("tm-trip-detail", pk=obj.id)
+            try:
+                with transaction.atomic():
+                    obj.save()
+                recompute_trip_km(obj)
+                upsert_income_from_trip(obj, actor(request))
+                if obj.round_trip_id:
+                    recompute_round_trip(obj.round_trip)
+                messages.success(request, f"Trip {obj.trip_no} saved.")
+                _notify_same_day_trips(request, company_id, obj)
+                return redirect("tm-trip-detail", pk=obj.id)
+            except IntegrityError:
+                obj.pk = pk
+                messages.error(request, "A trip with this Challan No. already exists.")
     return render(
         request,
         "truckmaster/trip_form.html",
@@ -809,7 +953,6 @@ def trip_form(request, pk=None):
             request,
             obj=obj,
             bookings=Booking.objects.for_company(company_id).exclude(status="cancelled"),
-            round_trips=RoundTrip.objects.for_company(company_id),
         ),
     )
 
@@ -845,37 +988,38 @@ def trip_action(request, pk):
     action = request.POST.get("action")
     if action == "loading":
         obj.status = "loading"
-        if obj.booking_id:
-            obj.booking.status = "loading_pending"
-            obj.booking.save(update_fields=["status"])
     elif action == "transit":
         obj.status = "in_transit"
         obj.actual_start = timezone.now()
-        if obj.booking_id:
-            obj.booking.status = "in_transit"
-            obj.booking.save(update_fields=["status"])
     elif action == "deliver":
         obj.status = "delivered"
         obj.actual_delivery = timezone.now()
-        if obj.booking_id:
-            obj.booking.status = "delivered"
-            obj.booking.save(update_fields=["status"])
     elif action == "complete":
         obj.status = "completed"
         recompute_trip_km(obj)
         upsert_income_from_trip(obj, actor(request))
         if obj.truck_id:
-            obj.truck.status = "available"
+            has_other_active_truck_trip = (
+                Trip.objects.for_company(company_id)
+                .filter(truck_id=obj.truck_id)
+                .exclude(id=obj.id)
+                .exclude(status__in=["completed", "cancelled", "delivered"])
+                .exists()
+            )
+            obj.truck.status = "on_trip" if has_other_active_truck_trip else "available"
             if obj.end_odometer:
                 obj.truck.odometer = obj.end_odometer
             obj.truck.save()
         if obj.driver_id:
-            obj.driver.status = "active"
+            has_other_active_driver_trip = (
+                Trip.objects.for_company(company_id)
+                .filter(driver_id=obj.driver_id)
+                .exclude(id=obj.id)
+                .exclude(status__in=["completed", "cancelled", "delivered"])
+                .exists()
+            )
+            obj.driver.status = "on_trip" if has_other_active_driver_trip else "active"
             obj.driver.save(update_fields=["status"])
-        if obj.booking_id:
-            pending = d2(obj.pending_amount)
-            obj.booking.status = "completed" if pending <= 0 else "payment_pending"
-            obj.booking.save(update_fields=["status"])
         if obj.round_trip_id:
             recompute_round_trip(obj.round_trip)
         messages.success(request, "Trip completed.")
@@ -919,140 +1063,8 @@ def trip_delete(request, pk):
 
 
 # ---------------------------------------------------------------------------
-# Round trip
+# Diesel / expenses / toll
 # ---------------------------------------------------------------------------
-
-@session_required
-def round_trip_list(request):
-    columns = [
-        ("round_trip_no", "Round Trip ID"),
-        ("start_date", "Start"),
-        ("truck.registration_no", "Truck"),
-        ("outbound_route", "Outbound"),
-        ("return_route", "Return"),
-        ("total_income", "Income"),
-        ("total_expenses", "Expenses"),
-        ("net_profit", "Net"),
-    ]
-    return _list_view(
-        request,
-        RoundTrip,
-        "truckmaster/crud_list.html",
-        "Round Trip Management",
-        columns,
-        ["round_trip_no", "outbound_route", "return_route"],
-        "start_date",
-        reverse("tm-round-form"),
-        entity="round",
-    )
-
-
-@session_required
-def round_trip_form(request, pk=None):
-    company_id = _company(request)
-    obj = get_object_or_404(RoundTrip.objects.for_company(company_id), pk=pk) if pk else RoundTrip(company_id_id=company_id)
-    if request.method == "POST":
-        obj.truck_id = request.POST.get("truck")
-        obj.driver_id = request.POST.get("driver") or None
-        obj.start_date = parse_date(request.POST.get("start_date"), timezone.localdate())
-        obj.end_date = parse_date(request.POST.get("end_date"))
-        obj.starting_km = _int(request.POST.get("starting_km"))
-        obj.ending_km = _int(request.POST.get("ending_km"))
-        obj.outbound_route = request.POST.get("outbound_route")
-        obj.return_route = request.POST.get("return_route")
-        obj.notes = request.POST.get("notes")
-        if not obj.round_trip_no:
-            obj.round_trip_no = next_number(RoundTrip, company_id, "round_trip_no", "RT")
-        _assign_common(obj, request, company_id)
-        obj.save()
-        recompute_round_trip(obj)
-        messages.success(request, f"Round trip {obj.round_trip_no} saved.")
-        return redirect("tm-round-detail", pk=obj.id)
-    return render(request, "truckmaster/round_trip_form.html", _base_ctx(request, obj=obj))
-
-
-@session_required
-def round_trip_detail(request, pk):
-    company_id = _company(request)
-    obj = get_object_or_404(RoundTrip.objects.for_company(company_id), pk=pk)
-    recompute_round_trip(obj)
-    return render(
-        request,
-        "truckmaster/round_trip_detail.html",
-        _base_ctx(
-            request,
-            obj=obj,
-            outbound=obj.trips.filter(is_deleted=False, direction="outbound"),
-            returning=obj.trips.filter(is_deleted=False, direction="return"),
-            linkable_trips=Trip.objects.for_company(company_id).filter(round_trip__isnull=True).exclude(status="cancelled"),
-            bookings=Booking.objects.for_company(company_id).exclude(status__in=["cancelled", "completed"]),
-        ),
-    )
-
-
-@session_required
-@require_POST
-def round_trip_link_trip(request, pk):
-    company_id = _company(request)
-    obj = get_object_or_404(RoundTrip.objects.for_company(company_id), pk=pk)
-    trip = get_object_or_404(Trip.objects.for_company(company_id), pk=request.POST.get("trip_id"))
-    trip.round_trip = obj
-    trip.direction = request.POST.get("direction") or "return"
-    trip.sequence = obj.trips.filter(direction=trip.direction).count() + 1
-    trip.save(update_fields=["round_trip", "direction", "sequence"])
-    recompute_round_trip(obj)
-    messages.success(request, f"{trip.trip_no} linked as {trip.direction}.")
-    return redirect("tm-round-detail", pk=pk)
-
-
-# ---------------------------------------------------------------------------
-# Income / diesel / expenses / loading / toll
-# ---------------------------------------------------------------------------
-
-@session_required
-def income_list(request):
-    columns = [
-        ("entry_date", "Date"),
-        ("category", "Category"),
-        ("party.name", "Party"),
-        ("truck.registration_no", "Truck"),
-        ("trip.trip_no", "Trip"),
-        ("amount", "Amount"),
-        ("received_amount", "Received"),
-        ("pending_amount", "Pending"),
-    ]
-    return _list_view(request, IncomeEntry, "truckmaster/crud_list.html", "Freight & Income", columns, ["description", "invoice_ref"], "entry_date", reverse("tm-income-form"), entity="income")
-
-
-@session_required
-def income_form(request, pk=None):
-    company_id = _company(request)
-    obj = get_object_or_404(IncomeEntry.objects.for_company(company_id), pk=pk) if pk else IncomeEntry(company_id_id=company_id)
-    if request.method == "POST":
-        obj.entry_date = parse_date(request.POST.get("entry_date"), timezone.localdate())
-        obj.category = request.POST.get("category") or "freight"
-        obj.truck_id = request.POST.get("truck") or None
-        obj.trip_id = request.POST.get("trip") or None
-        obj.booking_id = request.POST.get("booking") or None
-        obj.party_id = request.POST.get("party") or None
-        obj.description = request.POST.get("description")
-        obj.amount = _dec(request.POST.get("amount"))
-        obj.received_amount = _dec(request.POST.get("received_amount"))
-        obj.pending_amount = max(d2(obj.amount - obj.received_amount), ZERO)
-        obj.payment_mode = request.POST.get("payment_mode") or "credit"
-        obj.invoice_ref = request.POST.get("invoice_ref")
-        if not obj.source_key:
-            obj.source_key = f"manual:{timezone.now().timestamp()}"
-        _assign_common(obj, request, company_id)
-        obj.save()
-        messages.success(request, "Income saved.")
-        return redirect("tm-income-list")
-    return render(
-        request,
-        "truckmaster/income_form.html",
-        _base_ctx(request, obj=obj, trips=Trip.objects.for_company(company_id), bookings=Booking.objects.for_company(company_id)),
-    )
-
 
 @session_required
 def diesel_list(request):
@@ -1119,92 +1131,67 @@ def expense_list(request):
 def expense_form(request, pk=None):
     company_id = _company(request)
     ensure_expense_categories(company_id)
-    obj = get_object_or_404(ExpenseEntry.objects.for_company(company_id), pk=pk) if pk else ExpenseEntry(company_id_id=company_id)
+    is_edit = pk is not None
+    obj = get_object_or_404(ExpenseEntry.objects.for_company(company_id), pk=pk) if is_edit else ExpenseEntry(company_id_id=company_id)
+    categories = list(ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True))
+    other_id = next((c.pk for c in categories if c.code == "other"), None)
+
+    if is_edit:
+        form = ExpenseEntryForm(
+            request.POST or None, request.FILES or None,
+            instance=obj, company_id=company_id, for_booking=False,
+        )
+        if request.method == "POST" and form.is_valid():
+            try:
+                form.save_entry(request, company_id)
+                messages.success(request, "Expense saved.")
+                return redirect("tm-expense-list")
+            except IntegrityError:
+                messages.error(request, "Duplicate expense entry detected.")
+        return render(
+            request,
+            "truckmaster/expense_form.html",
+            _base_ctx(
+                request,
+                obj=obj,
+                is_edit=True,
+                edit_form=form,
+                categories=categories,
+                other_id=other_id,
+            ),
+        )
+
+    expenses = StandaloneExpenses(
+        request.POST or None, request.FILES or None,
+        prefix="expenses", form_kwargs={"company_id": company_id, "for_booking": False},
+    )
     if request.method == "POST":
-        obj.expense_date = parse_date(request.POST.get("expense_date"), timezone.localdate())
-        obj.truck_id = request.POST.get("truck") or None
-        obj.driver_id = request.POST.get("driver") or None
-        obj.trip_id = request.POST.get("trip") or None
-        obj.category_id = request.POST.get("category")
-        obj.description = request.POST.get("description")
-        obj.amount = _dec(request.POST.get("amount"))
-        obj.payment_mode = request.POST.get("payment_mode") or "cash"
-        obj.vendor_name = request.POST.get("vendor_name")
-        obj.bill_number = request.POST.get("bill_number")
-        obj.remarks = request.POST.get("remarks")
-        if request.FILES.get("attachment"):
-            obj.attachment = request.FILES["attachment"]
-        obj.duplicate_hash = money_hash(company_id, obj.truck_id, obj.expense_date, obj.category_id, obj.amount, obj.bill_number)
-        _assign_common(obj, request, company_id)
-        try:
-            obj.save()
-            messages.success(request, "Expense saved.")
-            return redirect("tm-expense-list")
-        except IntegrityError:
-            messages.error(request, "Duplicate expense entry detected.")
+        valid = expenses.is_valid()
+        rows = [row for row in expenses if row.has_changed()]
+        if valid and not rows:
+            messages.error(request, "Add at least one expense.")
+            valid = False
+        if valid:
+            try:
+                with transaction.atomic():
+                    for row in rows:
+                        row.save_entry(request, company_id)
+                messages.success(request, f"{len(rows)} expenses saved." if len(rows) > 1 else "Expense saved.")
+                return redirect("tm-expense-list")
+            except IntegrityError:
+                messages.error(request, "Duplicate expense entry detected.")
     return render(
         request,
         "truckmaster/expense_form.html",
         _base_ctx(
             request,
             obj=obj,
-            categories=ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True),
-            trips=Trip.objects.for_company(company_id),
+            is_edit=False,
+            expenses=expenses,
+            categories=categories,
+            other_id=other_id,
         ),
     )
-
-
-@session_required
-def loading_list(request):
-    company_id = _company(request)
-    loadings = LoadingEntry.objects.for_company(company_id)
-    unloadings = UnloadingEntry.objects.for_company(company_id)
-    loadings, start, end = _filters(request, loadings, ["location", "material"], "entry_date")
-    return render(
-        request,
-        "truckmaster/loading_list.html",
-        _base_ctx(request, loadings=_paginate(request, loadings), unloadings=unloadings[:100], trips=Trip.objects.for_company(company_id)),
-    )
-
-
-@session_required
-def loading_form(request):
-    company_id = _company(request)
-    kind = request.GET.get("kind") or request.POST.get("kind") or "loading"
-    if request.method == "POST":
-        trip = get_object_or_404(Trip.objects.for_company(company_id), pk=request.POST.get("trip"))
-        common = dict(
-            company_id_id=company_id,
-            trip=trip,
-            truck=trip.truck,
-            entry_date=parse_date(request.POST.get("entry_date"), timezone.localdate()),
-            location=request.POST.get("location"),
-            material=request.POST.get("material"),
-            party_id=request.POST.get("party") or None,
-            remarks=request.POST.get("remarks"),
-            created_by=actor(request),
-        )
-        if kind == "unloading":
-            UnloadingEntry.objects.create(
-                **common,
-                unloaded_weight=_dec(request.POST.get("weight")),
-                labour_charges=_dec(request.POST.get("labour_charges")),
-                unloading_charges=_dec(request.POST.get("charges")),
-            )
-            trip.unloaded_weight = _dec(request.POST.get("weight"))
-            trip.save(update_fields=["unloaded_weight"])
-        else:
-            LoadingEntry.objects.create(
-                **common,
-                loaded_weight=_dec(request.POST.get("weight")),
-                labour_charges=_dec(request.POST.get("labour_charges")),
-                loading_charges=_dec(request.POST.get("charges")),
-            )
-            trip.loaded_weight = _dec(request.POST.get("weight"))
-            trip.save(update_fields=["loaded_weight"])
-        messages.success(request, f"{kind.title()} entry saved.")
-        return redirect("tm-loading-list")
-    return render(request, "truckmaster/loading_form.html", _base_ctx(request, kind=kind, trips=Trip.objects.for_company(company_id)))
 
 
 @session_required
@@ -1481,13 +1468,63 @@ def invoice_list(request):
     return _list_view(request, TransportInvoice, "truckmaster/crud_list.html", "Transport Invoices", columns, ["invoice_no", "party__name"], "invoice_date", reverse("tm-invoice-form"), entity="invoice")
 
 
+def _invoice_trips(company_id, party_id, invoice_id=None):
+    if not party_id:
+        return Trip.objects.none()
+    links = InvoiceTrip.objects.filter(invoice__company_id_id=company_id, invoice__is_deleted=False)
+    billed = links.exclude(invoice__status="cancelled").values("trip_id")
+    available = ~Q(pk__in=billed)
+    if invoice_id:
+        # Keep an existing link visible even if older invoices share this trip.
+        own = links.filter(invoice_id=invoice_id, invoice__party_id=party_id).values("trip_id")
+        available |= Q(pk__in=own)
+    return (
+        Trip.objects.for_company(company_id)
+        .filter(available, booking__company_id_id=company_id, booking__party_id=party_id, booking__is_deleted=False)
+        .exclude(status="cancelled")
+        .select_related("truck", "booking")
+        .order_by("-trip_date", "-id")
+    )
+
+
+def _serialize_invoice_trip(trip):
+    booking = trip.booking if trip.booking_id else None
+    truck_reg = trip.truck.registration_no if trip.truck_id else ""
+    weight = trip.loaded_weight or (booking.total_weight if booking else ZERO) or ZERO
+    rate = (booking.freight_rate if booking else ZERO) or ZERO
+    freight = trip.freight_amount or ZERO
+    advance = trip.advance_received or ZERO
+    return {
+        "id": trip.id,
+        "trip_no": trip.trip_no,
+        "unit": booking.weight_unit if booking else "",
+        "rate_type": booking.get_rate_type_display() if booking else "",
+        "trip_date": trip.trip_date.strftime("%d-%m-%Y") if trip.trip_date else "",
+        "truck_id": trip.truck_id or "",
+        "truck_reg": truck_reg,
+        "from_location": trip.start_location or "",
+        "destination": trip.destination or "",
+        "taluka": (booking.taluka if booking else "") or "",
+        "district": (booking.district if booking else "") or "",
+        "material": trip.material_name or (booking.material_description if booking else "") or "",
+        "weight": str(weight),
+        "rate": str(rate),
+        "freight": str(freight),
+        "advance": str(advance),
+        "party_id": booking.party_id if booking else None,
+        "label": f"{trip.trip_no} | {truck_reg or '-'} | {trip.start_location} -> {trip.destination}",
+    }
+
+
 @session_required
 def invoice_form(request, pk=None):
     company_id = _company(request)
     obj = get_object_or_404(TransportInvoice.objects.for_company(company_id), pk=pk) if pk else TransportInvoice(company_id_id=company_id)
+    selected_trip_ids = set(obj.invoice_trips.values_list("trip_id", flat=True)) if obj.pk else set()
+
     if request.method == "POST":
         obj.invoice_date = parse_date(request.POST.get("invoice_date"), timezone.localdate())
-        obj.party_id = request.POST.get("party")
+        obj.party = get_object_or_404(Party.objects.for_company(company_id), pk=request.POST.get("party"))
         obj.customer_address = request.POST.get("customer_address")
         obj.gstin = request.POST.get("gstin")
         obj.truck_id = request.POST.get("truck") or None
@@ -1503,28 +1540,63 @@ def invoice_form(request, pk=None):
         obj.other_charges = _dec(request.POST.get("other_charges"))
         obj.advance = _dec(request.POST.get("advance"))
         obj.remarks = request.POST.get("remarks")
-        if not obj.invoice_no:
-            obj.invoice_no = next_number(TransportInvoice, company_id, "invoice_no", "TI")
+        invoice_no = (request.POST.get("invoice_no") or "").strip()
+        obj.invoice_no = invoice_no
         _assign_common(obj, request, company_id)
-        obj.save()
-        recompute_invoice_totals(obj)
-        trip_ids = request.POST.getlist("trips")
-        InvoiceTrip.objects.filter(invoice=obj).delete()
-        for tid in trip_ids:
-            InvoiceTrip.objects.get_or_create(invoice=obj, trip_id=tid)
-            trip = Trip.objects.for_company(company_id).filter(id=tid).first()
-            if trip:
-                upsert_income_from_trip(trip, actor(request))
-                income = IncomeEntry.objects.for_company(company_id).filter(source_key=f"trip:{trip.id}:freight").first()
-                if income:
-                    income.invoice_ref = obj.invoice_no
-                    income.save(update_fields=["invoice_ref"])
-        messages.success(request, f"Invoice {obj.invoice_no} saved. Total {obj.total_amount}.")
-        return redirect("tm-invoice-detail", pk=obj.id)
+        selected_trip_ids = {_int(tid) for tid in request.POST.getlist("trips") if tid}
+        try:
+            with transaction.atomic():
+                # Lock in a consistent order before checking links. Another request
+                # may have billed these trips since the dropdown was populated.
+                if pk:
+                    get_object_or_404(TransportInvoice.objects.for_company(company_id).select_for_update(), pk=pk)
+                list(Trip.objects.for_company(company_id).filter(pk__in=selected_trip_ids)
+                     .order_by("pk").select_for_update().values_list("pk", flat=True))
+                selected = list(_invoice_trips(company_id, obj.party_id, pk).filter(pk__in=selected_trip_ids))
+                if not invoice_no:
+                    messages.error(request, "Invoice No. is required.")
+                elif len(selected) != len(selected_trip_ids):
+                    messages.error(request, "Choose only available trips for this customer. A trip may already be invoiced.")
+                else:
+                    if len(selected) > 1:
+                        obj.freight = sum(t.freight_amount for t in selected)
+                        obj.weight = sum(t.loaded_weight or t.booking.total_weight for t in selected)
+                        obj.truck_id = selected[0].truck_id if len({t.truck_id for t in selected}) == 1 else None
+                        rates = {(t.booking.rate_type, t.booking.freight_rate) for t in selected}
+                        obj.rate = selected[0].booking.freight_rate if len(rates) == 1 else ZERO
+                        trip_data = [_serialize_invoice_trip(t) for t in selected]
+                        for field in ("from_location", "destination", "taluka", "district", "material"):
+                            values = dict.fromkeys(t[field] for t in trip_data)
+                            summary = ", ".join(filter(None, values))
+                            limit = obj._meta.get_field(field).max_length
+                            setattr(obj, field, summary if len(summary) <= limit else "Multiple")
+                    obj.save()
+                    recompute_invoice_totals(obj)
+                    InvoiceTrip.objects.filter(invoice=obj).delete()
+                    for trip in selected:
+                        InvoiceTrip.objects.get_or_create(invoice=obj, trip=trip)
+                        upsert_income_from_trip(trip, actor(request))
+                        income = IncomeEntry.objects.for_company(company_id).filter(source_key=f"trip:{trip.id}:freight").first()
+                        if income:
+                            income.invoice_ref = obj.invoice_no
+                            income.save(update_fields=["invoice_ref"])
+                    messages.success(request, f"Invoice {obj.invoice_no} saved. Total {obj.total_amount}.")
+                    return redirect("tm-invoice-detail", pk=obj.id)
+        except IntegrityError:
+            obj.pk = pk
+            messages.error(request, "An invoice with this invoice number already exists.")
+    trips_list = list(_invoice_trips(company_id, obj.party_id, pk))
+    trips_json = {t.pk: _serialize_invoice_trip(t) for t in trips_list}
     return render(
         request,
         "truckmaster/invoice_form.html",
-        _base_ctx(request, obj=obj, trips=Trip.objects.for_company(company_id).filter(status__in=["delivered", "completed", "in_transit"])),
+        _base_ctx(
+            request,
+            obj=obj,
+            trips=trips_list,
+            selected_trip_ids=selected_trip_ids,
+            trips_json=trips_json,
+        ),
     )
 
 
@@ -1535,7 +1607,7 @@ def invoice_detail(request, pk):
     ctx = invoice_print_context(obj)
     shell = _base_ctx(request, **ctx, **_paper_urls(request, reverse("tm-invoice-list")))
     if request.GET.get("pdf") or request.GET.get("download"):
-        return invoice_statement_pdf(shell, f"invoice_{obj.invoice_no}.pdf")
+        return _report_pdf(request, invoice_statement_pdf(shell, f"invoice_{obj.invoice_no}.pdf"))
     return render(request, "truckmaster/paper_invoice.html", shell)
 
 
@@ -1690,7 +1762,7 @@ def paper_pnl(request):
     back = f"{reverse('tm-reports')}?year={year}&month={month}"
     shell = _base_ctx(request, **ctx, year=year, month=month, **_paper_urls(request, back))
     if request.GET.get("download"):
-        return pnl_pdf(shell, f"pnl_{ctx['month_label']}.pdf")
+        return _report_pdf(request, pnl_pdf(shell, f"pnl_{ctx['month_label']}.pdf"))
     return render(request, "truckmaster/paper_pnl.html", shell)
 
 
@@ -1700,14 +1772,14 @@ def paper_vakara(request):
     year, month, start, end = _report_period(request)
     truck_id = request.GET.get("truck")
     if not truck_id:
-        messages.error(request, "Vakara report mate truck select karo.")
+        messages.error(request, "Please select a truck for the Vakara report.")
         return redirect(f"{reverse('tm-reports')}?year={year}&month={month}")
     truck = get_object_or_404(Truck.objects.for_company(company_id), pk=truck_id)
     ctx = vakara_context(company_id, truck, start, end)
     back = f"{reverse('tm-reports')}?year={year}&month={month}&truck={truck.id}"
     shell = _base_ctx(request, **ctx, year=year, month=month, **_paper_urls(request, back))
     if request.GET.get("download"):
-        return vakara_pdf(shell, f"vakara_{truck.registration_no}_{start}.pdf")
+        return _report_pdf(request, vakara_pdf(shell, f"vakara_{truck.registration_no}_{start}.pdf"))
     return render(request, "truckmaster/paper_vakara.html", shell)
 
 
@@ -1717,14 +1789,14 @@ def paper_voucher(request):
     year, month, start, end = _report_period(request)
     truck_id = request.GET.get("truck")
     if not truck_id:
-        messages.error(request, "Voucher report mate truck select karo.")
+        messages.error(request, "Please select a truck for the voucher report.")
         return redirect(f"{reverse('tm-reports')}?year={year}&month={month}")
     truck = get_object_or_404(Truck.objects.for_company(company_id), pk=truck_id)
     ctx = voucher_month_context(company_id, truck, start, end)
     back = f"{reverse('tm-reports')}?year={year}&month={month}&truck={truck.id}"
     shell = _base_ctx(request, **ctx, year=year, month=month, **_paper_urls(request, back))
     if request.GET.get("download"):
-        return voucher_month_pdf(shell, f"voucher_{truck.registration_no}_{start}.pdf")
+        return _report_pdf(request, voucher_month_pdf(shell, f"voucher_{truck.registration_no}_{start}.pdf"))
     return render(request, "truckmaster/paper_voucher.html", shell)
 
 
@@ -1743,7 +1815,7 @@ def paper_invoice(request):
     shell = _base_ctx(request, **ctx, year=year, month=month, **_paper_urls(request, back))
     if request.GET.get("download"):
         label = party.name.replace(" ", "_") if party else "all"
-        return invoice_statement_pdf(shell, f"invoice_{label}_{start}.pdf")
+        return _report_pdf(request, invoice_statement_pdf(shell, f"invoice_{label}_{start}.pdf"))
     return render(request, "truckmaster/paper_invoice.html", shell)
 
 
@@ -1909,3 +1981,56 @@ def api_freight(request):
         request.GET.get("km") or 0,
     )
     return JsonResponse({"total_freight": str(amount)})
+
+
+@session_required
+def api_invoice_party(request):
+    company_id = _company(request)
+    party_id = _int(request.GET.get("party"))
+    party = Party.objects.for_company(company_id).filter(pk=party_id).first() if party_id else None
+    if not party:
+        return JsonResponse({"ok": False, "party": None, "booking_defaults": None, "trips": []})
+
+    addr_parts = [part.strip() for part in (party.address, party.city, party.state) if part and part.strip()]
+    deduped = []
+    for part in addr_parts:
+        if not deduped or part.lower() not in deduped[0].lower():
+            deduped.append(part)
+
+    invoice_id = _int(request.GET.get("invoice"))
+    trips = [_serialize_invoice_trip(t) for t in _invoice_trips(company_id, party.pk, invoice_id)]
+
+    latest_booking = (
+        Booking.objects.for_company(company_id)
+        .filter(party_id=party.id)
+        .exclude(status="cancelled")
+        .order_by("-booking_date", "-id")
+        .first()
+    )
+    booking_defaults = None
+    if latest_booking:
+        booking_defaults = {
+            "truck_id": latest_booking.truck_id or "",
+            "from_location": latest_booking.source_location or "",
+            "destination": latest_booking.destination or "",
+            "taluka": latest_booking.taluka or "",
+            "district": latest_booking.district or "",
+            "material": latest_booking.material_description or "",
+            "weight": str(latest_booking.total_weight or ZERO),
+            "rate": str(latest_booking.freight_rate or ZERO),
+            "freight": str(latest_booking.total_freight or ZERO),
+            "advance": str(latest_booking.advance_amount or ZERO),
+        }
+
+    return JsonResponse({
+        "ok": True,
+        "party": {
+            "id": party.id,
+            "name": party.name,
+            "gstin": party.gstin or "",
+            "address": ", ".join(deduped),
+            "contact_number": party.contact_number or "",
+        },
+        "booking_defaults": booking_defaults,
+        "trips": trips,
+    })

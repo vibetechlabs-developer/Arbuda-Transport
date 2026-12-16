@@ -2,7 +2,7 @@ import csv
 import hashlib
 import io
 from calendar import monthrange
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -43,7 +43,7 @@ DEFAULT_CATEGORIES = [
     ("unloading", "Unloading", "voucher"),
     ("labour", "Labour", "voucher"),
     ("commission", "Commission", "voucher"),
-    ("toll", "Toll Tax", "fastag"),
+    ("toll", "Toll Tax", "voucher"),
     ("parking", "Parking", "voucher"),
     ("driver_allowance", "Driver Allowance", "voucher"),
     ("food", "Food", "voucher"),
@@ -552,6 +552,31 @@ def dashboard_data(company_id, start=None, end=None, truck_id=None, driver_id=No
     }
 
 
+def period_tolls(company_id, start, end):
+    # MySQL date extraction requires timezone tables. Compare aware boundaries instead.
+    midnight = datetime.min.time()
+    return TollEntry.objects.for_company(company_id).filter(
+        entry_datetime__gte=timezone.make_aware(datetime.combine(start, midnight)),
+        entry_datetime__lt=timezone.make_aware(datetime.combine(end + timedelta(days=1), midnight)),
+    )
+
+
+def truck_salaries(company_id, start, end):
+    salary_qs = DriverSalary.objects.for_company(company_id).filter(
+        salary_month__gte=start, salary_month__lte=end
+    ).select_related("driver")
+    for sal in salary_qs:
+        truck_id = sal.driver.assigned_truck_id if sal.driver_id else None
+        if not truck_id:
+            trip = (
+                Trip.objects.for_company(company_id)
+                .filter(driver_id=sal.driver_id, trip_date__gte=start, trip_date__lte=end)
+                .first()
+            )
+            truck_id = trip.truck_id if trip else None
+        yield truck_id, sal.net_salary
+
+
 def pnl_matrix(company_id, start, end, truck_ids=None):
     trucks = Truck.objects.for_company(company_id)
     if truck_ids:
@@ -595,9 +620,9 @@ def pnl_matrix(company_id, start, end, truck_ids=None):
     for row in emi.values("truck_id").annotate(t=Sum("amount")):
         add("loan_emi", row["truck_id"], row["t"])
 
-    toll = TollEntry.objects.for_company(company_id).filter(entry_datetime__date__gte=start, entry_datetime__date__lte=end)
-    for row in toll.values("truck_id").annotate(t=Sum("amount")):
-        add("fastag", row["truck_id"], row["t"])
+    toll = period_tolls(company_id, start, end)
+    for row in toll.values("truck_id", "is_fastag").annotate(t=Sum("amount")):
+        add("fastag" if row["is_fastag"] else "voucher", row["truck_id"], row["t"])
 
     loading = LoadingEntry.objects.for_company(company_id).filter(entry_date__gte=start, entry_date__lte=end)
     for row in loading.values("truck_id").annotate(
@@ -610,23 +635,15 @@ def pnl_matrix(company_id, start, end, truck_ids=None):
     ):
         add("voucher", row["truck_id"], row["t"])
 
-    salary_qs = DriverSalary.objects.for_company(company_id).filter(
-        salary_month__gte=start, salary_month__lte=end
-    ).select_related("driver")
-    for sal in salary_qs:
-        truck_id = sal.driver.assigned_truck_id if sal.driver_id else None
-        if not truck_id:
-            trip = (
-                Trip.objects.for_company(company_id)
-                .filter(driver_id=sal.driver_id, trip_date__gte=start, trip_date__lte=end)
-                .first()
-            )
-            truck_id = trip.truck_id if trip else None
-        add("other", truck_id, sal.net_salary)
+    for truck_id, salary in truck_salaries(company_id, start, end):
+        add("other", truck_id, salary)
 
     expenses = ExpenseEntry.objects.for_company(company_id).filter(expense_date__gte=start, expense_date__lte=end)
-    for row in expenses.values("truck_id", "category__pnl_bucket").annotate(t=Sum("amount")):
+    for row in expenses.values("truck_id", "category__code", "category__pnl_bucket").annotate(t=Sum("amount")):
+        # Older company records group ordinary tolls with bank FASTag payments.
         bucket = row["category__pnl_bucket"] or "other"
+        if row["category__code"] == "toll" and bucket == "fastag":
+            bucket = "voucher"
         if bucket == "repairing":
             add("repairing", row["truck_id"], row["t"])
         elif bucket == "tyre":
@@ -744,15 +761,6 @@ def can_delete_driver(driver):
 def create_trip_from_booking(booking, created_by=""):
     if not booking.truck_id:
         raise ValueError("Assign a truck before creating a trip.")
-    conflicts = find_overlap(
-        booking.company_id_id,
-        booking.truck_id,
-        booking.driver_id,
-        booking.expected_loading_date or booking.booking_date,
-        booking.expected_delivery_date or booking.booking_date,
-    )
-    if conflicts:
-        raise ValueError(" ".join(conflicts))
     trip = Trip.objects.create(
         company_id=booking.company_id,
         trip_no=next_number(Trip, booking.company_id_id, "trip_no", "TR"),
@@ -775,7 +783,9 @@ def create_trip_from_booking(booking, created_by=""):
     if booking.driver:
         booking.driver.status = "on_trip"
         booking.driver.save(update_fields=["status"])
-    booking.status = "loading_pending"
-    booking.save(update_fields=["status", "updated_at"])
+    if booking.status != "cancelled":
+        booking.status = "confirmed"
+        booking.save(update_fields=["status", "updated_at"])
+    booking.expenses.filter(is_deleted=False, trip__isnull=True).update(trip=trip)
     upsert_income_from_trip(trip, created_by)
     return trip

@@ -4,7 +4,7 @@
 {% block content %}
 <div class="container-xxl mt-3">
   <div class="d-flex justify-content-between mb-3">
-    <h4>Trip {{ obj.trip_no }} <span class="badge bg-label-primary">{{ obj.get_status_display }}</span></h4>
+    <h4>Challan No. {{ obj.trip_no }} <span class="badge bg-label-primary">{{ obj.get_status_display }}</span></h4>
     <div class="d-flex gap-2">
       <a class="btn btn-outline-primary" href="{% url 'tm-trip-edit' obj.id %}">Edit</a>
       <a class="btn btn-outline-primary" href="{% url 'tm-voucher-form' %}?trip={{ obj.id }}">Voucher</a>

@@ -1,6 +1,6 @@
 from django import template
 
-from truckmaster.paper import money_txt
+from truckmaster.paper import money_txt, weight_txt
 
 register = template.Library()
 
@@ -8,6 +8,11 @@ register = template.Library()
 @register.filter
 def tm_amt(value, blank="1"):
     return money_txt(value, blank_zero=str(blank) != "0")
+
+
+@register.filter
+def tm_weight(value, blank="1"):
+    return weight_txt(value, keep_zero=str(blank) == "0")
 
 
 @register.filter

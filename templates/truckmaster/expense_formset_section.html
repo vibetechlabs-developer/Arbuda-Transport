@@ -1,0 +1,171 @@
+{{ expenses.management_form }}
+<div class="text-danger">{{ expenses.non_form_errors }}</div>
+<div
+  id="expense-rows"
+  data-min-rows="{{ min_rows|default:0 }}"
+  data-other="{{ other_id|default_if_none:'' }}"
+  data-total-label="{{ total_label|default:'Total: ' }}"
+  data-form-id="{{ form_id|default:'' }}"
+>
+  {% for row in expenses %}{% include "truckmaster/booking_expense_row.html" %}{% endfor %}
+</div>
+<template id="expense-template">
+  {% include "truckmaster/booking_expense_row.html" with row=expenses.empty_form %}
+</template>
+<div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+  <button type="button" class="btn btn-outline-primary" id="add-expense">+ Add expense</button>
+  <button type="button" class="btn btn-link p-0" id="toggle-picker" aria-controls="expense-picker" aria-expanded="false">Add several at once</button>
+  <div class="ms-auto" aria-live="polite"><span id="expense-total" hidden></span></div>
+</div>
+<fieldset id="expense-picker" class="border rounded p-3 mb-3" hidden>
+  <legend class="float-none w-auto px-2 fs-6">Choose expense categories</legend>
+  <div class="row g-2">
+    {% for category in categories %}
+      <label class="col-6 col-md-4 col-xl-3">
+        <input type="checkbox" class="form-check-input me-1" data-category="{{ category.pk }}">
+        {{ category.name }}
+      </label>
+    {% endfor %}
+  </div>
+  <button type="button" class="btn btn-primary mt-3" id="add-selected" disabled>Add selected</button>
+  <button type="button" class="btn btn-link mt-3" id="cancel-picker">Cancel</button>
+</fieldset>
+<style>.ts-dropdown-content { max-height: 220px; }</style>
+<script src="https://cdn.jsdelivr.net/npm/tom-select/dist/js/tom-select.complete.min.js"></script>
+<script>
+(() => {
+  const picker = document.getElementById('expense-picker');
+  const rows = document.getElementById('expense-rows');
+  const count = document.getElementById('id_expenses-TOTAL_FORMS');
+  const toggle = document.getElementById('toggle-picker');
+  const addSelected = document.getElementById('add-selected');
+  const total = document.getElementById('expense-total');
+  const minRows = Number(rows.dataset.minRows || 0);
+  const otherId = rows.dataset.other || '';
+  const totalLabel = rows.dataset.totalLabel || 'Total: ';
+  const parentForm = rows.dataset.formId ? document.getElementById(rows.dataset.formId) : rows.closest('form');
+  const currency = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'});
+  const selected = () => Array.from(picker.querySelectorAll('input:checked'));
+
+  function updateTotal() {
+    let paise = 0;
+    rows.querySelectorAll('[name$="-amount"]').forEach(input => {
+      paise += Math.round((Number(input.value) || 0) * 100);
+    });
+    total.hidden = !rows.children.length;
+    total.textContent = totalLabel + currency.format(paise / 100);
+  }
+
+  function updateRemoveButtons() {
+    const canRemove = rows.children.length > minRows;
+    rows.querySelectorAll('[data-remove-wrap]').forEach(el => {
+      el.hidden = !canRemove;
+    });
+  }
+
+  function closePicker() {
+    selected().forEach(input => input.checked = false);
+    picker.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+    addSelected.disabled = true;
+  }
+
+  function updateRow(row) {
+    const category = row.querySelector('[name="category"], [name$="-category"]');
+    const name = row.querySelector('[name="custom_category"], [name$="-custom_category"]');
+    if (!category || !name) return;
+    name.required = Boolean(otherId) && category.value === otherId;
+    name.closest('[data-custom-category]').hidden = !name.required;
+    name.disabled = !name.required;
+  }
+
+  function indexRow(row, index) {
+    row.querySelectorAll('[name], [id], [for], [aria-describedby]').forEach(el => {
+      for (const attr of ['name', 'id', 'for', 'aria-describedby']) {
+        if (el.hasAttribute(attr)) {
+          el.setAttribute(attr, el.getAttribute(attr).replace(/expenses-(?:__prefix__|\d+)-/g, 'expenses-' + index + '-'));
+        }
+      }
+    });
+  }
+
+  function initCategorySearch(row) {
+    const catSelect = row.querySelector('[name$="-category"]');
+    if (!catSelect || catSelect.tomselect || !window.TomSelect) return;
+    const ts = new TomSelect(catSelect, {
+      create: false,
+      allowEmptyOption: true,
+      placeholder: 'Search category...',
+      sortField: { field: 'text', direction: 'asc' },
+    });
+    ts.on('change', () => updateRow(row));
+  }
+
+  function addRow(category) {
+    const row = document.getElementById('expense-template').content.firstElementChild.cloneNode(true);
+    indexRow(row, count.value);
+    const catSelect = row.querySelector('[name$="-category"]');
+    if (catSelect) catSelect.value = category;
+    rows.append(row);
+    initCategorySearch(row);
+    updateRow(row);
+    count.value = rows.children.length;
+    updateRemoveButtons();
+    updateTotal();
+    return row;
+  }
+
+  function addBatch() {
+    const added = selected().map(input => addRow(input.dataset.category));
+    closePicker();
+    added[0]?.querySelector('input:not(:disabled), select:not(:disabled)')?.focus();
+  }
+
+  toggle.addEventListener('click', () => {
+    if (!picker.hidden) return closePicker();
+    picker.hidden = false;
+    toggle.setAttribute('aria-expanded', 'true');
+    picker.querySelector('input')?.focus();
+  });
+  picker.addEventListener('change', () => {
+    addSelected.disabled = !selected().length;
+  });
+  document.getElementById('cancel-picker').addEventListener('click', closePicker);
+  addSelected.addEventListener('click', addBatch);
+  document.getElementById('add-expense').addEventListener('click', () => {
+    if (selected().length) return addBatch();
+    closePicker();
+    const added = addRow('');
+    added.querySelector('[name$="-expense_date"], select')?.focus();
+  });
+  if (parentForm) {
+    parentForm.addEventListener('submit', event => {
+      if (selected().length) {
+        event.preventDefault();
+        addBatch();
+      }
+    });
+  }
+  rows.addEventListener('input', updateTotal);
+  rows.addEventListener('change', event => {
+    if (event.target.matches('[name$="-category"]')) {
+      updateRow(event.target.closest('[data-expense-row]'));
+    }
+  });
+  rows.addEventListener('click', event => {
+    if (!event.target.matches('[data-remove]')) return;
+    if (rows.children.length <= minRows) return;
+    event.target.closest('[data-expense-row]').remove();
+    Array.from(rows.children).forEach(indexRow);
+    count.value = rows.children.length;
+    updateRemoveButtons();
+    updateTotal();
+  });
+  Array.from(rows.children).forEach(row => {
+    initCategorySearch(row);
+    updateRow(row);
+  });
+  updateRemoveButtons();
+  updateTotal();
+})();
+</script>
