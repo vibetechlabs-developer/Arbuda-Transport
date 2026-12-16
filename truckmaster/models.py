@@ -152,6 +152,9 @@ class Driver(SoftDeleteMixin, AuditMixin):
 class Party(SoftDeleteMixin, AuditMixin):
     """Independent party master. Can optionally link to an existing contract."""
 
+    PARTY_TYPES = (("income", "Income"), ("expense", "Expense"))
+    party_type = models.CharField(max_length=7, choices=PARTY_TYPES, default="")
+
     company_id = models.ForeignKey(Company_user, on_delete=models.CASCADE)
     name = models.CharField(max_length=150)
     contact_number = models.CharField(max_length=20, blank=True, null=True)

@@ -344,6 +344,38 @@ class TruckMasterModelTests(TestCase):
         )
         self.assertEqual(driver.name, "Ramesh")
 
+    def test_party_type_and_payment_filters(self):
+        from truckmaster.models import PaymentEntry
+
+        session = self.client.session
+        session["company_info"] = {"company_id": self.company.pk}
+        session.save()
+        form = reverse("tm-party-form")
+        self.assertContains(self.client.get(form), 'name="party_type"')
+        self.assertEqual(self.client.post(form, {"name": "Invalid", "party_type": "bad"}).status_code, 200)
+        self.assertFalse(Party.objects.exists())
+        for kind, name in (("income", "Customer One"), ("expense", "Vendor Two")):
+            self.assertEqual(self.client.post(form, {"name": name, "party_type": kind}).status_code, 302)
+            party = Party.objects.get(name=name, party_type=kind)
+            PaymentEntry.objects.create(company_id=self.company, party=party, payment_date=date(2026, 3, 1), amount=50)
+            TransportInvoice.objects.create(company_id=self.company, party=party, invoice_no=kind.upper(),
+                                            invoice_date=date(2026, 3, 1), total_amount=100, balance=100)
+        for kind, shown, hidden in (("income", "Customer One", "Vendor Two"), ("expense", "Vendor Two", "Customer One")):
+            for view in ("tm-payment-list", "tm-payment-form", "tm-party-list"):
+                response = self.client.get(reverse(view), {"party_type": kind})
+                self.assertContains(response, shown)
+                self.assertNotContains(response, hidden)
+        vendor = Party.objects.get(party_type="expense")
+        invoice = TransportInvoice.objects.get(invoice_no="INCOME")
+        response = self.client.post(reverse("tm-payment-form"), {"party": vendor.pk, "invoice": invoice.pk, "amount": 25})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(PaymentEntry.objects.count(), 2)
+        edit = reverse("tm-party-edit", args=[vendor.pk])
+        self.assertContains(self.client.get(edit), 'value="expense" selected')
+        self.assertEqual(self.client.post(edit, {"name": vendor.name, "party_type": "income"}).status_code, 302)
+        vendor.refresh_from_db()
+        self.assertEqual(vendor.party_type, "income")
+
     def test_party_create(self):
         party = Party.objects.create(company_id=self.company, name="ABC Traders")
         self.assertEqual(str(party), "ABC Traders")

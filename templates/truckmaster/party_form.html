@@ -4,6 +4,14 @@
 <div class="container-xxl"><h4 class="fw-bold py-3">Party / Customer</h4>
 <div class="card"><div class="card-body"><form method="post" class="row">{% csrf_token %}
   <div class="mb-3 col-sm-6"><label class="form-label">Name *</label><input class="form-control" name="name" value="{{ obj.name|default_if_none:'' }}" required></div>
+  <div class="mb-3 col-sm-6">
+    <label for="party_type" class="form-label">Party Type *</label>
+    <select class="form-select" name="party_type" id="party_type" required>
+      <option value="">Select party type</option>
+      {% for code, label in obj.PARTY_TYPES %}<option value="{{ code }}" {% if obj.party_type == code %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <div class="form-text">Income for customers who pay you. Expense for parties you pay.</div>
+  </div>
   <div class="mb-3 col-sm-6"><label class="form-label">Contact</label><input class="form-control" name="contact_number" value="{{ obj.contact_number|default_if_none:'' }}"></div>
   <div class="mb-3 col-sm-6"><label class="form-label">GSTIN</label><input class="form-control" name="gstin" value="{{ obj.gstin|default_if_none:'' }}"></div>
   <div class="mb-3 col-sm-6"><label class="form-label">City</label><input class="form-control" name="city" value="{{ obj.city|default_if_none:'' }}"></div>

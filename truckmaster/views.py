@@ -252,9 +252,24 @@ def truck_dashboard(request):
 # Generic list/form helpers used by most masters
 # ---------------------------------------------------------------------------
 
+def _party_type_filter(request):
+    value = request.GET.get("party_type", "")
+    return value if value in dict(Party.PARTY_TYPES) else ""
+
+
 def _list_view(request, model, template, title, columns, search_fields, date_field, create_url, extra=None, entity=""):
     company_id = _company(request)
     qs = model.objects.for_company(company_id)
+    if model in (Party, PaymentEntry):
+        party_type = _party_type_filter(request)
+        if model == PaymentEntry:
+            qs = qs.select_related("party", "invoice")
+            if party_type:
+                create_url += f"?party_type={party_type}"
+                qs = qs.filter(party__party_type=party_type)
+        elif party_type:
+            qs = qs.filter(party_type=party_type)
+        extra = {**(extra or {}), "party_types": Party.PARTY_TYPES, "party_type": party_type}
     qs, start, end = _filters(request, qs, search_fields, date_field)
     exported = _export_if_requested(request, qs, title.lower().replace(" ", "_"), columns)
     if exported:
@@ -565,6 +580,7 @@ def party_list(request):
         return redirect("tm-party-list")
     columns = [
         ("name", "Party Name"),
+        ("get_party_type_display", "Party Type"),
         ("contact_number", "Contact"),
         ("gstin", "GSTIN"),
         ("city", "City"),
@@ -588,12 +604,16 @@ def party_form(request, pk=None):
     obj = get_object_or_404(Party.objects.for_company(company_id), pk=pk) if pk else Party(company_id_id=company_id)
     if request.method == "POST":
         obj.name = (request.POST.get("name") or "").strip()
+        obj.party_type = request.POST.get("party_type", "")
         obj.contact_number = request.POST.get("contact_number")
         obj.gstin = request.POST.get("gstin")
         obj.address = request.POST.get("address")
         obj.city = request.POST.get("city")
         obj.state = request.POST.get("state")
         obj.notes = request.POST.get("notes")
+        if obj.party_type not in dict(Party.PARTY_TYPES):
+            messages.error(request, "Select Income or Expense for this party.")
+            return render(request, "truckmaster/party_form.html", _base_ctx(request, obj=obj))
         _assign_common(obj, request, company_id)
         try:
             obj.save()
@@ -1616,6 +1636,7 @@ def payment_list(request):
     columns = [
         ("payment_date", "Date"),
         ("party.name", "Party"),
+        ("party.get_party_type_display", "Party Type"),
         ("invoice.invoice_no", "Invoice"),
         ("amount", "Amount"),
         ("payment_mode", "Mode"),
@@ -1627,12 +1648,21 @@ def payment_list(request):
 @session_required
 def payment_form(request, pk=None):
     company_id = _company(request)
+    party_type = _party_type_filter(request)
+    parties = Party.objects.for_company(company_id)
+    if party_type:
+        parties = parties.filter(party_type=party_type)
+    outstanding = (TransportInvoice.objects.for_company(company_id)
+                   .filter(party__in=parties).exclude(status__in=["paid", "cancelled"]).select_related("party"))
+    bookings = Booking.objects.for_company(company_id).filter(party__in=parties)
     obj = PaymentEntry(company_id_id=company_id)
     if request.method == "POST":
         obj.payment_date = parse_date(request.POST.get("payment_date"), timezone.localdate())
-        obj.party_id = request.POST.get("party")
-        obj.invoice_id = request.POST.get("invoice") or None
-        obj.booking_id = request.POST.get("booking") or None
+        obj.party = get_object_or_404(parties, pk=_int(request.POST.get("party")))
+        if request.POST.get("invoice"):
+            obj.invoice = get_object_or_404(outstanding, pk=_int(request.POST["invoice"]), party=obj.party)
+        if request.POST.get("booking"):
+            obj.booking = get_object_or_404(bookings, pk=_int(request.POST["booking"]), party=obj.party)
         obj.amount = _dec(request.POST.get("amount"))
         obj.payment_mode = request.POST.get("payment_mode") or "cash"
         obj.reference_no = request.POST.get("reference_no")
@@ -1646,12 +1676,13 @@ def payment_form(request, pk=None):
                 income = IncomeEntry.objects.for_company(company_id).filter(booking=obj.booking, is_deleted=False).first()
                 apply_payment_to_income(income, obj.amount)
         messages.success(request, "Payment recorded.")
-        return redirect("tm-payment-list")
-    outstanding = TransportInvoice.objects.for_company(company_id).exclude(status="paid")
+        url = reverse("tm-payment-list")
+        return redirect(f"{url}?party_type={party_type}" if party_type else url)
     return render(
         request,
         "truckmaster/payment_form.html",
-        _base_ctx(request, obj=obj, invoices=outstanding, bookings=Booking.objects.for_company(company_id), outstanding=outstanding),
+        _base_ctx(request, obj=obj, invoices=outstanding, bookings=bookings, outstanding=outstanding,
+                  tm_parties=parties, party_types=Party.PARTY_TYPES, party_type=party_type),
     )
 
 

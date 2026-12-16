@@ -18,8 +18,13 @@
     </div>
     <div class="card" style="overflow:auto; min-height:345px;">
       <form method="get" class="row g-2 p-3 align-items-end">
+        {% if entity != "party" %}
         <div class="col-6 col-md-2"><input type="date" class="form-control" name="start_date" value="{{ start_date }}"></div>
         <div class="col-6 col-md-2"><input type="date" class="form-control" name="end_date" value="{{ end_date }}"></div>
+        {% endif %}
+        {% if party_types %}
+        <div class="col-6 col-md-3">{% include "truckmaster/party_type_filter.html" %}</div>
+        {% else %}
         <div class="col-6 col-md-2">
           <select class="form-select" name="truck">
             <option value="">All Trucks</option>
@@ -32,6 +37,7 @@
             {% for d in tm_drivers %}<option value="{{ d.id }}" {% if request.GET.driver == d.id|stringformat:'s' %}selected{% endif %}>{{ d.name }}</option>{% endfor %}
           </select>
         </div>
+        {% endif %}
         {% if statuses %}
         <div class="col-6 col-md-2">
           <select class="form-select" name="status">
@@ -88,9 +94,9 @@
       </div>
       {% if page_obj.has_other_pages %}
       <div class="p-3">
-        {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}">Prev</a>{% endif %}
+        {% if page_obj.has_previous %}<a href="{% querystring page=page_obj.previous_page_number %}">Prev</a>{% endif %}
         Page {{ page_obj.number }} / {{ page_obj.paginator.num_pages }}
-        {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}">Next</a>{% endif %}
+        {% if page_obj.has_next %}<a href="{% querystring page=page_obj.next_page_number %}">Next</a>{% endif %}
       </div>
       {% endif %}
     </div>
