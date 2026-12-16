@@ -52,7 +52,7 @@ class TruckMasterModelTests(TestCase):
         session.save()
         self.assertContains(self.client.get(reverse("tm-reports")), "Please select a truck first.")
         truck = Truck.objects.create(company_id=self.company, registration_no="GJ01CV8560")
-        party = Party.objects.create(company_id=self.company, name="Sample Carriers")
+        party = Party.objects.create(company_id=self.company, party_type="income", name="Sample Carriers")
         day = date(2026, 3, 2)
         booking = Booking.objects.create(
             company_id=self.company, party=party, booking_no="BK1", booking_date=day,
@@ -143,11 +143,49 @@ class TruckMasterModelTests(TestCase):
                     self.assertNotRegex(form, r'<textarea[^>]*>[^<]*[^\s<]')
                     self.assertNotRegex(form, r'<option value="[^"]+"[^>]*selected')
 
+    def test_party_choices_by_type(self):
+        session = self.client.session
+        session["company_info"] = {"company_id": self.company.pk}
+        session.save()
+        customer = Party.objects.create(company_id=self.company, name="Buyer", party_type="income")
+        vendor = Party.objects.create(company_id=self.company, name="Supplier", party_type="expense")
+        Party.objects.create(company_id=self.company, name="Unclassified")
+        Party.objects.create(company_id=self.company, name="Archived", party_type="expense", is_deleted=True)
+        for view in ("tm-booking-form", "tm-invoice-form"):
+            url = reverse(view)
+            response = self.client.get(url)
+            self.assertEqual(list(response.context["tm_parties"]), [customer])
+            self.assertEqual(self.client.post(url, {"party": vendor.pk}).status_code, 404)
+        self.assertFalse(self.client.get(reverse("tm-api-invoice-party"), {"party": vendor.pk}).json()["ok"])
+        url = reverse("tm-expense-form")
+        response = self.client.get(url)
+        self.assertNotContains(response, 'name="expenses-0-vendor_name"')
+        field = response.context["expenses"].forms[0].fields["expense_party"]
+        self.assertEqual(list(field.queryset), [vendor])
+        category = ExpenseCategory.objects.get(company_id=self.company, code="food")
+        self.client.post(url, {
+            "expenses-TOTAL_FORMS": "1", "expenses-INITIAL_FORMS": "0",
+            "expenses-0-expense_date": "2026-02-01", "expenses-0-category": category.pk,
+            "expenses-0-amount": "150", "expenses-0-expense_party": customer.pk,
+        })
+        self.assertFalse(ExpenseEntry.objects.exists())
+        legacy = ExpenseEntry.objects.create(company_id=self.company, category=category,
+                                              expense_date=date(2026, 2, 1), amount=50, vendor_name="Old Vendor")
+        edit = reverse("tm-expense-edit", args=[legacy.pk])
+        self.assertContains(self.client.get(edit), "Old Vendor")
+        data = {"expense_date": "2026-02-01", "category": category.pk, "amount": "100"}
+        self.assertEqual(self.client.post(edit, data).status_code, 302)
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.vendor_name, "Old Vendor")
+        self.assertEqual(self.client.post(edit, {**data, "expense_party": vendor.pk}).status_code, 302)
+        self.assertContains(self.client.get(edit), f'value="{vendor.pk}" selected>Supplier')
+
     def test_booking_expense(self):
         session = self.client.session
         session["company_info"] = {"company_id": self.company.pk}
         session.save()
-        party = Party.objects.create(company_id=self.company, name="ABC")
+        party = Party.objects.create(company_id=self.company, party_type="income", name="ABC")
+        vendor = Party.objects.create(company_id=self.company, party_type="expense", name="Parking Vendor")
         truck = Truck.objects.create(company_id=self.company, registration_no="GJ09AB1234")
         url = reverse("tm-booking-form")
         response = self.client.get(url)
@@ -167,7 +205,7 @@ class TruckMasterModelTests(TestCase):
         data.update({
             "expenses-TOTAL_FORMS": "2", "expenses-INITIAL_FORMS": "0",
             "expenses-0-category": category.pk, "expenses-0-amount": "120.50",
-            "expenses-0-payment_mode": "cash",
+            "expenses-0-payment_mode": "cash", "expenses-0-expense_party": vendor.pk,
             "expenses-1-category": other.pk, "expenses-1-amount": "80",
             "expenses-1-payment_mode": "cash",
         })
@@ -180,6 +218,7 @@ class TruckMasterModelTests(TestCase):
         self.assertEqual(booking.trips.filter(is_deleted=False).count(), 1)
         auto_trip = booking.trips.get()
         self.assertEqual(booking.expenses.filter(truck=truck, trip=auto_trip).count(), 2)
+        self.assertEqual(booking.expenses.get(category=category).expense_party, vendor)
         self.assertEqual(booking.expenses.get(category__name="Weighbridge").amount, Decimal("80"))
         detail_resp = self.client.get(reverse("tm-booking-detail", args=[booking.pk]))
         self.assertContains(detail_resp, "120.50")
@@ -209,7 +248,7 @@ class TruckMasterModelTests(TestCase):
         session = self.client.session
         session["company_info"] = {"company_id": self.company.pk}
         session.save()
-        party = Party.objects.create(company_id=self.company, name="Direct Flow Party")
+        party = Party.objects.create(company_id=self.company, party_type="income", name="Direct Flow Party")
         truck = Truck.objects.create(company_id=self.company, registration_no="GJ09DR1234")
         res = self.client.post(
             reverse("tm-booking-form"),
@@ -240,6 +279,7 @@ class TruckMasterModelTests(TestCase):
         session = self.client.session
         session["company_info"] = {"company_id": self.company.pk}
         session.save()
+        vendor = Party.objects.create(company_id=self.company, party_type="expense", name="Yard A")
         url = reverse("tm-expense-form")
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
@@ -263,7 +303,7 @@ class TruckMasterModelTests(TestCase):
             "expenses-0-category": parking.pk,
             "expenses-0-amount": "150.00",
             "expenses-0-description": "Gate parking",
-            "expenses-0-vendor_name": "Yard A",
+            "expenses-0-expense_party": vendor.pk,
             "expenses-0-bill_number": "B-1",
             "expenses-0-payment_mode": "upi",
             "expenses-0-remarks": "First row",
@@ -281,6 +321,8 @@ class TruckMasterModelTests(TestCase):
         self.assertEqual(ExpenseEntry.objects.count(), 2)
         first = ExpenseEntry.objects.get(category=parking)
         second = ExpenseEntry.objects.get(category__name="Tea & Snacks")
+        self.assertEqual(first.expense_party, vendor)
+        self.assertEqual(first.vendor_name, vendor.name)
         self.assertIsNone(first.truck)
         self.assertIsNone(first.driver)
         self.assertIsNone(first.trip)
@@ -289,7 +331,7 @@ class TruckMasterModelTests(TestCase):
 
         # Editing an expense created with a truck/booking must preserve its truck/booking link
         truck = Truck.objects.create(company_id=self.company, registration_no="GJ09XY9999")
-        party = Party.objects.create(company_id=self.company, name="XYZ")
+        party = Party.objects.create(company_id=self.company, party_type="income", name="XYZ")
         booking = Booking.objects.create(
             company_id=self.company,
             booking_no="BK20269999",
@@ -377,7 +419,7 @@ class TruckMasterModelTests(TestCase):
         self.assertEqual(vendor.party_type, "income")
 
     def test_party_create(self):
-        party = Party.objects.create(company_id=self.company, name="ABC Traders")
+        party = Party.objects.create(company_id=self.company, party_type="income", name="ABC Traders")
         self.assertEqual(str(party), "ABC Traders")
 
     def test_trip_challan_no_and_party_without_contract(self):
@@ -445,7 +487,7 @@ class TruckMasterModelTests(TestCase):
         session = self.client.session
         session["company_info"] = {"company_id": self.company.pk}
         session.save()
-        party = Party.objects.create(company_id=self.company, name="Carrier")
+        party = Party.objects.create(company_id=self.company, party_type="income", name="Carrier")
         truck = Truck.objects.create(company_id=self.company, registration_no="GJ09AB1234")
         booking = Booking.objects.create(company_id=self.company, party=party, booking_no="BK",
                                          booking_date=date(2026, 3, 1), source_location="A", destination="B")
@@ -493,13 +535,13 @@ class TruckMasterModelTests(TestCase):
 
         party_a = Party.objects.create(
             company_id=self.company,
-            name="Alpha Co",
+            name="Alpha Co", party_type="income",
             gstin="24ALPHA1234A1Z5",
             address="Ring Road",
             city="Surat",
             state="Gujarat",
         )
-        party_b = Party.objects.create(company_id=self.company, name="Beta Co")
+        party_b = Party.objects.create(company_id=self.company, party_type="income", name="Beta Co")
         truck = Truck.objects.create(company_id=self.company, registration_no="GJ05AB4321")
         booking_a = Booking.objects.create(
             company_id=self.company,
@@ -663,7 +705,7 @@ class TruckMasterModelTests(TestCase):
         session["company_info"] = {"company_id": self.company.pk}
         session.save()
 
-        party = Party.objects.create(company_id=self.company, name="Same Day Party")
+        party = Party.objects.create(company_id=self.company, party_type="income", name="Same Day Party")
         truck = Truck.objects.create(company_id=self.company, registration_no="GJ09SD4444")
         driver = Driver.objects.create(
             company_id=self.company,
@@ -720,7 +762,7 @@ class TruckMasterModelTests(TestCase):
         session["company_info"] = {"company_id": self.company.pk}
         session.save()
 
-        party = Party.objects.create(company_id=self.company, name="Cancel Test Party")
+        party = Party.objects.create(company_id=self.company, party_type="income", name="Cancel Test Party")
         truck = Truck.objects.create(company_id=self.company, registration_no="GJ09CN1111")
         booking = Booking.objects.create(
             company_id=self.company,

@@ -407,6 +407,10 @@ class ExpenseEntry(SoftDeleteMixin, AuditMixin):
     description = models.CharField(max_length=255, blank=True, null=True)
     amount = money()
     payment_mode = models.CharField(max_length=20, choices=PAYMENT_MODES, default="cash")
+    expense_party = models.ForeignKey(
+        Party, on_delete=models.SET_NULL, blank=True, null=True, related_name="truck_expenses",
+    )
+    # Keep the vendor name recorded at purchase, including legacy free-text entries.
     vendor_name = models.CharField(max_length=150, blank=True, null=True)
     bill_number = models.CharField(max_length=80, blank=True, null=True)
     attachment = models.FileField(upload_to="truckmaster/expenses/", blank=True, null=True)

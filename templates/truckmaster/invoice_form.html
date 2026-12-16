@@ -16,7 +16,7 @@
       <div class="mb-3 col-sm-4">
         <label class="form-label" for="party">Customer *</label>
         <select class="form-select" id="party" name="party" required>
-          <option value="">Select</option>
+          <option value="">Select income party</option>
           {% for p in tm_parties %}<option value="{{ p.id }}" {% if obj.party_id == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
         </select>
       </div>

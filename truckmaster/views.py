@@ -252,6 +252,10 @@ def truck_dashboard(request):
 # Generic list/form helpers used by most masters
 # ---------------------------------------------------------------------------
 
+def _income_parties(company_id):
+    return Party.objects.for_company(company_id).filter(party_type="income")
+
+
 def _party_type_filter(request):
     value = request.GET.get("party_type", "")
     return value if value in dict(Party.PARTY_TYPES) else ""
@@ -572,6 +576,7 @@ def party_list(request):
                     "city": contract.billing_city,
                     "state": contract.billing_state,
                     "contract": contract,
+                    "party_type": "income",
                     "is_deleted": False,
                 },
             )
@@ -684,12 +689,12 @@ class ExpenseEntryForm(forms.ModelForm):
         model = ExpenseEntry
         fields = (
             "expense_date", "category", "custom_category", "amount",
-            "description", "vendor_name", "bill_number",
+            "description", "expense_party", "bill_number",
             "payment_mode", "attachment", "remarks",
         )
         labels = {
             "expense_date": "Date",
-            "vendor_name": "Vendor",
+            "expense_party": "Expense Party",
             "bill_number": "Bill No",
             "payment_mode": "Payment Mode",
         }
@@ -705,6 +710,13 @@ class ExpenseEntryForm(forms.ModelForm):
         self.fields["payment_mode"].choices = [("", "Select"), *ExpenseEntry.PAYMENT_MODES]
         self.fields["category"].queryset = ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True)
         self.fields["category"].empty_label = "Select"
+        vendors = Party.objects.for_company(company_id).filter(party_type="expense")
+        self.fields["expense_party"].queryset = vendors
+        self.fields["expense_party"].empty_label = "Select expense party"
+        self.keep_vendor = bool(self.instance.vendor_name) and not vendors.filter(pk=self.instance.expense_party_id).exists()
+        if self.keep_vendor:
+            self.fields["expense_party"].empty_label = "Keep existing vendor"
+            self.fields["expense_party"].help_text = f"Recorded vendor: {self.instance.vendor_name}"
         for field in self.fields.values():
             field.widget.attrs["class"] = "form-select" if isinstance(field.widget, forms.Select) else "form-control"
 
@@ -720,6 +732,10 @@ class ExpenseEntryForm(forms.ModelForm):
 
     def save_entry(self, request, company_id, booking=None):
         entry = self.save(commit=False)
+        if entry.expense_party_id:
+            entry.vendor_name = entry.expense_party.name
+        elif "expense_party" in self.changed_data and not self.keep_vendor:
+            entry.vendor_name = None
         if entry.category.code == "other":
             name = " ".join(self.cleaned_data["custom_category"].split())
             categories = ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True)
@@ -764,7 +780,7 @@ def booking_form(request, pk=None):
     if request.method == "POST":
         obj.booking_date = parse_date(request.POST.get("booking_date"), timezone.localdate())
         obj.invoice_number = (request.POST.get("invoice_number") or "").strip()
-        obj.party_id = _int(request.POST.get("party"))
+        obj.party = get_object_or_404(_income_parties(company_id), pk=_int(request.POST.get("party")))
         obj.contact_number = request.POST.get("contact_number")
         obj.source_location = request.POST.get("source_location")
         obj.destination = request.POST.get("destination")
@@ -832,6 +848,7 @@ def booking_form(request, pk=None):
             messages.error(request, "Nothing was saved. Check for a duplicate booking or expense.")
     return render(request, "truckmaster/booking_form.html", _base_ctx(
         request, obj=obj, expenses=expenses, categories=categories, other_id=other_id,
+        tm_parties=_income_parties(company_id),
     ))
 
 
@@ -1141,7 +1158,7 @@ def expense_list(request):
         ("category.name", "Category"),
         ("amount", "Amount"),
         ("trip.trip_no", "Trip"),
-        ("vendor_name", "Vendor"),
+        ("vendor_name", "Expense Party"),
         ("bill_number", "Bill No"),
     ]
     return _list_view(request, ExpenseEntry, "truckmaster/crud_list.html", "Truck Expenses", columns, ["description", "vendor_name", "bill_number"], "expense_date", reverse("tm-expense-form"), entity="expense")
@@ -1500,7 +1517,8 @@ def _invoice_trips(company_id, party_id, invoice_id=None):
         available |= Q(pk__in=own)
     return (
         Trip.objects.for_company(company_id)
-        .filter(available, booking__company_id_id=company_id, booking__party_id=party_id, booking__is_deleted=False)
+        .filter(available, booking__company_id_id=company_id, booking__party_id=party_id,
+                booking__party__in=_income_parties(company_id), booking__is_deleted=False)
         .exclude(status="cancelled")
         .select_related("truck", "booking")
         .order_by("-trip_date", "-id")
@@ -1544,7 +1562,7 @@ def invoice_form(request, pk=None):
 
     if request.method == "POST":
         obj.invoice_date = parse_date(request.POST.get("invoice_date"), timezone.localdate())
-        obj.party = get_object_or_404(Party.objects.for_company(company_id), pk=request.POST.get("party"))
+        obj.party = get_object_or_404(_income_parties(company_id), pk=_int(request.POST.get("party")))
         obj.customer_address = request.POST.get("customer_address")
         obj.gstin = request.POST.get("gstin")
         obj.truck_id = request.POST.get("truck") or None
@@ -1613,6 +1631,7 @@ def invoice_form(request, pk=None):
         _base_ctx(
             request,
             obj=obj,
+            tm_parties=_income_parties(company_id),
             trips=trips_list,
             selected_trip_ids=selected_trip_ids,
             trips_json=trips_json,
@@ -2018,7 +2037,7 @@ def api_freight(request):
 def api_invoice_party(request):
     company_id = _company(request)
     party_id = _int(request.GET.get("party"))
-    party = Party.objects.for_company(company_id).filter(pk=party_id).first() if party_id else None
+    party = _income_parties(company_id).filter(pk=party_id).first() if party_id else None
     if not party:
         return JsonResponse({"ok": False, "party": None, "booking_defaults": None, "trips": []})
 
