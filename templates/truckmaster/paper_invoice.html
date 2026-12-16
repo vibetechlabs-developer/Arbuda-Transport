@@ -1,58 +1,143 @@
 {% extends 'truckmaster/paper_base.html' %}
 {% load tm_tags %}
-{% block paper_title %}Invoice Statement{% endblock %}
+{% block paper_title %}{% if obj %}Tax Invoice - {{ obj.invoice_no }}{% else %}Invoice Statement{% endif %}{% endblock %}
+{% block extra_css %}
+  .inv-footer { break-inside: avoid; }
+  .inv-shell { border: 1px solid #111; padding: 14px 16px; }
+  .inv-head { text-align: center; padding-bottom: 6px; border-bottom: 1px solid #111; }
+  .inv-head .co-name { font-size: 17px; font-weight: 700; letter-spacing: .3px; }
+  .inv-head .co-line { font-size: 11px; margin-top: 2px; color: #222; }
+  .inv-title { text-align: center; font-size: 14px; font-weight: 700; padding: 5px 0; border-bottom: 1px solid #111; letter-spacing: .5px; text-transform: uppercase; }
+  .inv-meta { display: flex; justify-content: space-between; gap: 16px; padding: 8px 2px; border-bottom: 1px solid #111; margin-bottom: 8px; font-size: 11.5px; line-height: 1.45; }
+  .inv-meta-left { max-width: 65%; }
+  .inv-meta-right { text-align: right; min-width: 220px; }
+  .inv-particulars { text-align: center; font-size: 12px; font-weight: 700; letter-spacing: .6px; margin: 4px 0 6px; }
+  table.inv-sheet th { background: #f5f5f5; border-top: 1px solid #111; border-bottom: 1px solid #111; padding: 5px 5px; font-size: 11px; }
+  table.inv-sheet td { padding: 4px 5px; font-size: 11px; }
+  table.inv-sheet tr.inv-total td { background: #f5f5f5; border-top: 1px solid #111; font-weight: 700; padding: 5px 5px; }
+  .inv-remarks { margin-top: 8px; font-size: 11px; }
+  .inv-footer { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 34px; padding-top: 6px; text-align: center; font-size: 11.5px; }
+  .inv-sig { flex: 1; }
+  .inv-sig .sig-line { display: inline-block; width: 150px; border-bottom: 1px solid #111; height: 26px; margin-bottom: 4px; }
+  .inv-sig .sig-label { font-weight: 700; }
+{% endblock %}
 {% block paper %}
-<table class="meta">
-  <tr>
-    <td>
-      <div class="b" style="font-size:16px">{{ company_name }}</div>
-      <div>{{ company_address }}</div>
-      <div>GSTIN: {{ company_gst }}</div>
-    </td>
-    <td class="num">
-      <div>Bill No : {% if bill_no %}{{ bill_no }}{% elif obj %}{{ obj.invoice_no }}{% endif %}</div>
-      <div>Date : {% if obj %}{{ obj.invoice_date|date:'d-M-y' }}{% else %}{{ end|date:'d-M-y' }}{% endif %}</div>
-      <div>Customer : {% if party %}{{ party.name }}{% elif obj %}{{ obj.party.name }}{% endif %}</div>
-      <div>GST No : {% if party %}{{ party.gstin }}{% elif obj %}{{ obj.gstin }}{% endif %}</div>
-    </td>
-  </tr>
-</table>
-<p class="b">SAC CODE : 996511</p>
-<table class="sheet">
-  <tr>
-    <th>No.</th><th>Date</th><th>Invoice No.</th><th>Lorry No.</th><th>From</th><th>Destination</th>
-    <th>Taluka</th><th>Dist.</th><th>Weight</th><th>Rent</th><th>Lab</th><th>Total</th><th>Advance</th><th>Balance</th>
-  </tr>
-  {% for line in lines %}
-  <tr>
-    <td class="ctr">{{ line.no }}</td>
-    <td>{{ line.date|date:'d-m-y' }}</td>
-    <td>{{ line.invoice_no }}</td>
-    <td>{{ line.lorry }}</td>
-    <td>{{ line.from_location }}</td>
-    <td>{{ line.destination }}</td>
-    <td>{{ line.taluka }}</td>
-    <td>{{ line.district }}</td>
-    <td class="num">{{ line.weight|tm_amt }}</td>
-    <td class="num">{{ line.rent|tm_amt }}</td>
-    <td class="num">{{ line.labour|tm_amt }}</td>
-    <td class="num">{{ line.total|tm_amt }}</td>
-    <td class="num">{{ line.advance|tm_amt }}</td>
-    <td class="num">{{ line.balance|tm_amt }}</td>
-  </tr>
-  {% empty %}
-  <tr><td colspan="14">Aa period ma invoice nathi.</td></tr>
-  {% endfor %}
-  <tr class="b">
-    <td colspan="7"></td>
-    <td>Total</td>
-    <td class="num">{{ totals.weight|tm_amt:"0" }}</td>
-    <td class="num">{{ totals.rent|tm_amt:"0" }}</td>
-    <td class="num">{{ totals.labour|tm_amt:"0" }}</td>
-    <td class="num">{{ totals.total|tm_amt:"0" }}</td>
-    <td class="num">{{ totals.advance|tm_amt:"0" }}</td>
-    <td class="num">{{ totals.balance|tm_amt:"0" }}</td>
-  </tr>
-</table>
-<p style="text-align:right;margin-top:24px" class="b">FOR {{ company_name|upper }}<br>AUTHORISED</p>
+<div class="inv-shell">
+  {% if not obj %}
+  <div class="inv-meta">
+    <div><strong>{{ company_name }}</strong><br>{{ company_address|default:"" }}<br>
+      GSTIN {{ company_gst }}{% if company_pan %} &nbsp; PAN {{ company_pan }}{% endif %}
+      {% if bill_no %}<br>Bill No. {{ bill_no }}{% endif %}
+    </div>
+    <div class="ctr"><strong>STATEMENT</strong><br>{{ date_range }}<br>SAC Code 996511</div>
+    <div class="inv-meta-right"><strong>Bill to: {{ party.name|default:"All customers" }}</strong>
+      {% if party %}<br>{{ party.address|default:"" }}<br>GSTIN {{ party.gstin|default:"-" }}{% endif %}
+    </div>
+  </div>
+  {% else %}
+  <div class="inv-head">
+    <div class="co-name">{{ company_name }}</div>
+    {% if company_address %}<div class="co-line">{{ company_address }}</div>{% endif %}
+    <div class="co-line">
+      {% if company_gst %}GSTIN : {{ company_gst }}{% endif %}
+      {% if company_gst and company_pan %} &nbsp;|&nbsp; {% endif %}
+      {% if company_pan %}PAN No. : {{ company_pan }}{% endif %}
+    </div>
+  </div>
+  <div class="inv-title">{% if obj %}Tax Invoice{% else %}Invoice Statement{% endif %}</div>
+  <div class="inv-meta">
+    <div class="inv-meta-left">
+      <div class="b">TO,</div>
+      <div class="b">{% if party %}{{ party.name }}{% elif obj %}{{ obj.party.name }}{% endif %}</div>
+      {% if obj and obj.customer_address %}
+        <div>{{ obj.customer_address }}</div>
+      {% elif party and party.address %}
+        <div>{{ party.address }}{% if party.city %}, {{ party.city }}{% endif %}{% if party.state %}, {{ party.state }}{% endif %}</div>
+      {% endif %}
+      <div>GST NO. : {% if party %}{{ party.gstin|default:'-' }}{% elif obj %}{{ obj.gstin|default:'-' }}{% endif %}</div>
+    </div>
+    <div class="inv-meta-right">
+      <div><span class="b">Bill No. :</span> {% if bill_no %}{{ bill_no }}{% elif obj %}{{ obj.invoice_no }}{% endif %}</div>
+      <div><span class="b">Bill Date :</span> {% if obj %}{{ obj.invoice_date|date:'d-m-Y' }}{% else %}{{ end|date:'d-m-Y' }}{% endif %}</div>
+      <div><span class="b">SAC Code :</span> 996511</div>
+      {% if obj and obj.from_location %}<div><span class="b">From :</span> {{ obj.from_location }}</div>{% endif %}
+    </div>
+  </div>
+  <div class="inv-particulars">PARTICULARS</div>
+  {% endif %}
+  <table class="sheet inv-sheet">
+    <thead>
+      <tr>
+        <th>Sr. No.</th>
+        <th>Date</th>
+        <th>{% if obj %}Challan No.{% else %}Invoice No.{% endif %}</th>
+        <th>Lorry No.</th>
+        <th>From</th>
+        <th>Destination</th>
+        <th>Taluka</th>
+        <th>Dist.</th>
+        <th>Weight</th>
+        <th>{% if obj %}Rent{% else %}Rate{% endif %}</th>
+        <th>Labour</th>
+        <th>Total</th>
+        <th>Advance</th>
+        {% if not obj %}<th>Received</th>{% endif %}
+        <th>Balance</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for line in lines %}
+      <tr>
+        <td class="ctr">{{ line.no }}</td>
+        <td class="ctr">{{ line.date|date:'d-m-Y' }}</td>
+        <td class="ctr">{% if obj %}{{ line.challan_no|default:line.invoice_no }}{% else %}{{ line.invoice_no }}{% endif %}</td>
+        <td class="ctr">{{ line.lorry }}</td>
+        <td>{{ line.from_location }}</td>
+        <td>{{ line.destination }}</td>
+        <td>{{ line.taluka }}</td>
+        <td>{{ line.district }}</td>
+        <td class="num">{{ line.weight|tm_weight }}</td>
+        <td class="num">{{ line.rent|tm_amt }}</td>
+        <td class="num">{{ line.labour|tm_amt }}</td>
+        <td class="num">{{ line.total|tm_amt }}</td>
+        <td class="num">{{ line.advance|tm_amt }}</td>
+        {% if not obj %}<td class="num">{{ line.received|tm_amt }}</td>{% endif %}
+        <td class="num">{{ line.balance|tm_amt }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="{% if obj %}14{% else %}15{% endif %}" class="ctr">No records found for this invoice.</td></tr>
+      {% endfor %}
+      <tr class="inv-total">
+        <td colspan="8">TOTAL</td>
+        <td class="num">{{ totals.weight|tm_weight:"0" }}</td>
+        <td class="num">{% if obj %}{{ totals.rent|tm_amt:"0" }}{% endif %}</td>
+        <td class="num">{{ totals.labour|tm_amt:"0" }}</td>
+        <td class="num">{{ totals.total|tm_amt:"0" }}</td>
+        <td class="num">{{ totals.advance|tm_amt:"0" }}</td>
+        {% if not obj %}<td class="num">{{ totals.received|tm_amt:"0" }}</td>{% endif %}
+        <td class="num">{{ totals.balance|tm_amt:"0" }}</td>
+      </tr>
+    </tbody>
+  </table>
+  {% if obj and obj.remarks %}
+    <div class="inv-remarks"><span class="b">Remarks :</span> {{ obj.remarks }}</div>
+  {% endif %}
+  <div class="inv-footer">
+    {% if obj %}
+    <div class="inv-sig">
+      <div class="sig-line"></div>
+      <div class="sig-label">Verified By</div>
+    </div>
+    <div class="inv-sig">
+      <div class="sig-line"></div>
+      <div class="sig-label">Recommended By</div>
+    </div>
+    {% endif %}
+    <div class="inv-sig" {% if not obj %}style="text-align:right"{% endif %}>
+      <div class="sig-line"></div>
+      <div class="sig-label">For, {{ company_name }}</div>
+      <div style="font-size:10px; color:#444;">Authorised Signatory</div>
+    </div>
+  </div>
+</div>
 {% endblock %}

@@ -5,19 +5,19 @@
 <div class="sheet-head">
   <h1>{{ company_name }}</h1>
   <h2>{{ date_range }}</h2>
-  <h2>{{ truck_no }} &nbsp; VAKARA-REPORT</h2>
+  <h2>{{ truck_no }} &nbsp; VAKARA REPORT</h2>
 </div>
 <table class="sheet">
   <tr>
-    <th>Date</th><th>Trip</th><th>Weight</th><th>Description</th><th>Part Name</th>
+    <th>Date</th><th>Trip</th><th>Weight</th><th>Description</th><th>Party Name</th>
     <th>Rate M.T.</th><th>Freight</th><th>Payment</th><th>BILL NO</th>
-    <th>Diesel</th><th>Pump</th><th>Dri.Adv</th><th>RIPAIRING</th>
+    <th>Diesel</th><th>Pump</th><th>Dri.Adv</th><th>Repair</th>
   </tr>
   {% for r in rows %}
   <tr>
     <td>{{ r.date|date:'d-m-Y' }}</td>
     <td class="{% if r.is_hold %}hold{% endif %}">{{ r.trip }}</td>
-    <td class="num">{% if r.is_hold %}{{ r.weight|tm_amt:"0" }}{% else %}{{ r.weight|tm_amt }}{% endif %}</td>
+    <td class="num">{% if r.is_hold %}{{ r.weight|tm_weight:"0" }}{% else %}{{ r.weight|tm_weight }}{% endif %}</td>
     <td>{{ r.description }}</td>
     <td>{{ r.party }}</td>
     <td class="num">{{ r.rate|tm_amt }}</td>
@@ -30,9 +30,9 @@
     <td class="num">{{ r.repair|tm_amt }}</td>
   </tr>
   {% endfor %}
-  <tr class="b">
+  <tr class="report-total">
     <td colspan="2">TOTAL</td>
-    <td class="num">{{ tot.weight|tm_amt:"0" }}</td>
+    <td class="num">{{ tot.weight|tm_weight:"0" }}</td>
     <td colspan="3"></td>
     <td class="num">{{ tot.freight|tm_amt:"0" }}</td>
     <td colspan="2"></td>
@@ -45,18 +45,23 @@
 <div class="two">
   <div>
     <table class="sheet">
-      <tr><th>Recd Freight List</th><th>Amt</th></tr>
+      <tr><th>Freight by customer</th><th>Amt</th></tr>
       {% for name, amt in party_totals %}
       <tr><td>{{ name }}</td><td class="num">{{ amt|tm_amt }}</td></tr>
       {% endfor %}
-      <tr><td>CASH</td><td class="num">{{ cash_total|tm_amt }}</td></tr>
-      <tr><td>CHEQUE</td><td class="num">{{ cheque_total|tm_amt }}</td></tr>
-      <tr class="b"><td>TOTAL</td><td class="num">{{ freight_total|tm_amt:"0" }}</td></tr>
+      <tr class="report-total"><td>TOTAL</td><td class="num">{{ freight_total|tm_amt:"0" }}</td></tr>
     </table>
   </div>
   <div>
     <table class="sheet">
-      <tr><th>Particular</th><th>AMT</th></tr>
+      <tr><th>Payment mode</th><th>Amount</th></tr>
+      {% for mode, amt in payments %}<tr><td>{{ mode }}</td><td class="num">{{ amt|tm_amt }}</td></tr>{% endfor %}
+      <tr class="report-total"><td>TOTAL</td><td class="num">{{ freight_total|tm_amt:"0" }}</td></tr>
+    </table>
+  </div>
+  <div>
+    <table class="sheet">
+      <tr><th>Profit &amp; Loss</th><th>Amount</th></tr>
       {% for b in box %}
       <tr>
         <td class="{% if 'NET' in b.label %}b{% endif %}">{{ b.label }}</td>

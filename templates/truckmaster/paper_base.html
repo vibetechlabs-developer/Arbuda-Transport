@@ -12,6 +12,17 @@
       text-decoration: none; font-size: 13px; cursor: pointer; border-radius: 4px;
     }
     .toolbar .dl { background: #2f6fed; color: #fff; border-color: #2f6fed; }
+    .report-total { font-weight: bold; background: #eee; border-top: 2px solid #111; }
+    table.sheet { font-variant-numeric: tabular-nums; }
+    @media screen {
+      body { background: #eff1f4; margin: 0; padding: 20px; }
+      main { background: white; padding: 24px; box-shadow: 0 2px 10px #0001; overflow-x: auto; }
+      main, .toolbar { max-width: 1320px; margin-inline: auto; }
+      table.sheet { font-size: 12px; }
+      table.sheet td, table.sheet th { padding: 5px; }
+      .two { flex-wrap: wrap; }
+      .two > div { min-width: 220px; }
+    }
     .sheet-head { text-align: center; margin-bottom: 8px; }
     .sheet-head h1 { font-size: 18px; margin: 0; letter-spacing: .3px; }
     .sheet-head h2 { font-size: 13px; margin: 3px 0 0; font-weight: 700; }
@@ -31,6 +42,10 @@
     @media print {
       .toolbar { display: none !important; }
       body { margin: 0; }
+      table.sheet { font-size: 9px; }
+      table.sheet td, table.sheet th { padding: 1px 3px; overflow-wrap: anywhere; }
+      tr { break-inside: avoid; }
+      .two { break-inside: avoid; }
     }
     {% block extra_css %}{% endblock %}
   </style>
@@ -39,9 +54,10 @@
   <div class="toolbar">
     <a href="{{ back_url }}">Back</a>
     <a class="dl" href="{{ pdf_url }}">Download PDF</a>
-    <button type="button" onclick="window.print()">Print</button>
+    <a href="{{ print_url }}" target="_blank" rel="noopener">Print PDF</a>
+    <span style="align-self:center">Use the printer icon in the PDF preview or press Ctrl+P.</span>
     {% if obj %}<a href="{% url 'tm-invoice-edit' obj.id %}">Edit invoice</a>{% endif %}
   </div>
-  {% block paper %}{% endblock %}
+  <main>{% block paper %}{% endblock %}</main>
 </body>
 </html>

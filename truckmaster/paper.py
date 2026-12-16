@@ -2,6 +2,8 @@ from calendar import monthrange
 from collections import defaultdict
 from datetime import date, timedelta
 
+from django.utils import timezone
+
 from truckmaster.models import (
     DieselEntry,
     DriverAdvance,
@@ -9,12 +11,11 @@ from truckmaster.models import (
     ExpenseEntry,
     LoadingEntry,
     MaintenanceEntry,
-    TollEntry,
     TransportInvoice,
     Trip,
     UnloadingEntry,
 )
-from truckmaster.services import d2, pnl_matrix, ZERO
+from truckmaster.services import d2, period_tolls, pnl_matrix, truck_salaries, ZERO
 
 
 def month_bounds(year, month):
@@ -37,6 +38,12 @@ def money_txt(v, blank_zero=True):
     if v == v.to_integral():
         return str(int(v))
     return f"{v:.2f}"
+
+
+def weight_txt(value, keep_zero=False):
+    if not value:
+        return "0" if keep_zero else ""
+    return f"{value:.3f}".rstrip("0").rstrip(".")
 
 
 def trip_route(trip):
@@ -130,11 +137,11 @@ def vakara_context(company_id, truck, start, end):
                     if trip.booking.party_id:
                         party = trip.booking.party.name
                     pay_mode = (trip.booking.get_payment_mode_display() or "").upper()
-                    bill = trip.booking.booking_no or ""
+                    bill = trip.booking.invoice_number or trip.booking.booking_no or ""
                     rate = trip.booking.freight_rate or ZERO
                 weight = trip.loaded_weight or ZERO
                 freight = trip.freight_amount or ZERO
-                tot["weight"] += d2(weight)
+                tot["weight"] += weight
                 tot["freight"] += d2(freight)
                 rows.append(
                     {
@@ -177,20 +184,16 @@ def vakara_context(company_id, truck, start, end):
         day += timedelta(days=1)
 
     party_totals = defaultdict(lambda: ZERO)
-    cash_total = ZERO
-    cheque_total = ZERO
+    payments = defaultdict(lambda: ZERO)
     for trip in trips:
         freight = d2(trip.freight_amount)
         name = "Other Party Freight"
         mode = ""
         if trip.booking_id and trip.booking.party_id:
             name = trip.booking.party.name
-            mode = trip.booking.payment_mode or ""
+            mode = trip.booking.get_payment_mode_display()
         party_totals[name] += freight
-        if mode == "cash":
-            cash_total += freight
-        else:
-            cheque_total += freight
+        payments[(mode or "Unspecified").upper()] += freight
 
     pnl = pnl_matrix(company_id, start, end, truck_ids=[truck.id])
     box = _truck_pnl_box(pnl, truck.id)
@@ -202,8 +205,7 @@ def vakara_context(company_id, truck, start, end):
         "rows": rows,
         "tot": tot,
         "party_totals": sorted(party_totals.items(), key=lambda x: x[0]),
-        "cash_total": cash_total,
-        "cheque_total": cheque_total,
+        "payments": sorted(payments.items()),
         "freight_total": tot["freight"],
         "box": box,
         "date_range": f"{start.strftime('%d/%m/%Y')} TO {end.strftime('%d/%m/%Y')}",
@@ -223,6 +225,8 @@ def _truck_pnl_box(pnl, truck_id):
         ("rto", "R.T.O TAX"),
     ]
     rows = []
+    if pnl["matrix"]["other"].get(truck_id):
+        labels.append(("other", "Other Expenses"))
     for key, label in labels:
         rows.append({"label": label, "amount": pnl["matrix"][key].get(truck_id, ZERO)})
     rows.append({"label": "NET TOTAL [+ -]", "amount": pnl["net"].get(truck_id, ZERO)})
@@ -248,7 +252,7 @@ def voucher_month_context(company_id, truck, start, end):
         .filter(truck=truck, expense_date__gte=start, expense_date__lte=end)
         .select_related("category")
     )
-    tolls = list(TollEntry.objects.for_company(company_id).filter(truck=truck, entry_datetime__date__gte=start, entry_datetime__date__lte=end))
+    tolls = list(period_tolls(company_id, start, end).filter(truck=truck))
     diesel = list(DieselEntry.objects.for_company(company_id).filter(truck=truck, entry_date__gte=start, entry_date__lte=end).order_by("entry_date"))
     maint = list(MaintenanceEntry.objects.for_company(company_id).filter(truck=truck, entry_date__gte=start, entry_date__lte=end).order_by("entry_date"))
 
@@ -273,9 +277,15 @@ def voucher_month_context(company_id, truck, start, end):
     for e in expenses:
         code = e.category.code if e.category_id else "other"
         name = (e.category.name if e.category_id else "OTHER").upper()
-        if code == "commission":
+        if code == "loading":
+            load_by_day[e.expense_date] += d2(e.amount)
+        elif code == "unloading":
+            unload_by_day[e.expense_date] += d2(e.amount)
+        elif code == "labour":
+            labour_by_day[e.expense_date] += d2(e.amount)
+        elif code == "commission":
             comm_by_day[e.expense_date] += d2(e.amount)
-        elif code in ("toll", "fastag"):
+        elif code == "toll":
             toll_by_day[e.expense_date] += d2(e.amount)
         elif code == "night":
             night_exp += d2(e.amount)
@@ -283,13 +293,14 @@ def voucher_month_context(company_id, truck, start, end):
         elif code in ("food", "driver_allowance"):
             day_exp += d2(e.amount)
             day_days.add(e.expense_date)
-        else:
+        elif code in ("other", "challan", "rto") or (e.trip_id and code != "fastag"):
             other_by_day[e.expense_date] += d2(e.amount)
+        elif code != "fastag":
             truck_exp_groups[name] += d2(e.amount)
 
     for t in tolls:
         if not t.is_fastag:
-            toll_by_day[t.entry_datetime.date()] += d2(t.amount)
+            toll_by_day[timezone.localdate(t.entry_datetime)] += d2(t.amount)
 
     absent_days = set(
         DriverAttendance.objects.for_company(company_id)
@@ -327,7 +338,7 @@ def voucher_month_context(company_id, truck, start, end):
             for i, trip in enumerate(day_trips):
                 use_l, use_u, use_lb, use_c, use_t, use_o = (loading, unloading, labour, comm, toll, other) if i == 0 else (ZERO, ZERO, ZERO, ZERO, ZERO, ZERO)
                 use_total = use_l + use_u + use_lb + use_c + use_t + use_o
-                totals["weight"] += d2(trip.loaded_weight)
+                totals["weight"] += trip.loaded_weight
                 if i == 0:
                     totals["loading"] += loading
                     totals["unloading"] += unloading
@@ -386,9 +397,16 @@ def voucher_month_context(company_id, truck, start, end):
     parts_repairs = [m for m in maint if d2(m.spare_parts_cost)]
     labour_repair_total = d2(sum((x.labour_charges or 0) for x in maint))
     parts_total = d2(sum((x.spare_parts_cost or 0) for x in maint))
+    for truck_id, salary in truck_salaries(company_id, start, end):
+        if truck_id == truck.pk:
+            truck_exp_groups["DRIVER SALARY"] += salary
+    extra_repairs = sum((m.other_charges for m in maint), ZERO)
+    if extra_repairs:
+        truck_exp_groups["OTHER MAINTENANCE"] += extra_repairs
     truck_exp_rows = [{"name": k, "amount": v} for k, v in sorted(truck_exp_groups.items())]
     truck_exp_total = d2(sum(v for v in truck_exp_groups.values()))
     fastag_total = d2(sum((x.amount or 0) for x in tolls if x.is_fastag))
+    fastag_total += sum((e.amount for e in expenses if e.category.code == "fastag"), ZERO)
     net = (
         totals["total"]
         + day_exp
@@ -421,6 +439,14 @@ def voucher_month_context(company_id, truck, start, end):
         "truck_exp_rows": truck_exp_rows,
         "truck_exp_total": truck_exp_total,
         "fastag_total": fastag_total,
+        "voucher_summary": [
+            ("T005", "Trip and truck expenses", totals["total"] + truck_exp_total),
+            ("T006", "Day and night expenses", day_exp + night_exp),
+            ("D004", "Diesel", diesel_total),
+            ("T002(L)", "Repair labour", labour_repair_total),
+            ("T002(M)", "Spare parts", parts_total),
+        ],
+        "subtotal": net - fastag_total,
         "net": net,
     }
 
@@ -438,10 +464,12 @@ def pnl_paper_context(company_id, year, month):
         ("voucher", "Voucher Exp"),
         ("insurance", "Insurance"),
         ("loan_emi", "Loan EMI"),
-        ("tyre", "TRYE EXP."),
-        ("rto", "RTO TEX"),
+        ("tyre", "Tyre Expense"),
+        ("rto", "RTO Tax"),
         ("fastag", "FAST TAG STATEMENT"),
     ]
+    if any(data["matrix"]["other"].values()):
+        paper_labels.append(("other", "Other Expenses"))
     for key, label in paper_labels:
         display_rows.append(
             {
@@ -468,6 +496,7 @@ def pnl_paper_context(company_id, year, month):
         "truck_codes": [truck_code(t) for t in data["trucks"]],
         "display_rows": display_rows,
         "prev_nets": prev_nets,
+        "prev_total": sum(prev_nets, ZERO),
         "net_total": data["net_total"],
         "income_total": data["income_total"],
         "expense_total": data["expense_total"],
@@ -481,83 +510,51 @@ def invoice_statement_context(company_id, start, end, party=None):
         .filter(invoice_date__gte=start, invoice_date__lte=end)
         .exclude(status="cancelled")
         .select_related("party", "truck")
-        .prefetch_related("invoice_trips__trip", "invoice_trips__trip__truck")
+        .prefetch_related("invoice_trips__trip__booking", "invoice_trips__trip__truck")
         .order_by("invoice_date", "id")
     )
     if party:
         qs = qs.filter(party=party)
     lines = []
-    totals = {
-        "weight": ZERO,
-        "rent": ZERO,
-        "labour": ZERO,
-        "total": ZERO,
-        "advance": ZERO,
-        "balance": ZERO,
-    }
-    n = 0
+    totals = dict.fromkeys(("weight", "rent", "labour", "total", "advance", "received", "balance"), ZERO)
     for inv in qs:
-        linked = list(inv.invoice_trips.all())
-        if linked:
-            for it in linked:
-                n += 1
-                trip = it.trip
-                rent = d2(trip.freight_amount or inv.freight)
-                labour = d2(inv.labour) if n == 1 or len(linked) == 1 else ZERO
-                total = rent + labour
-                advance = d2(trip.advance_received or 0)
-                balance = total - advance
-                weight = d2(trip.loaded_weight or inv.weight)
-                totals["weight"] += weight
-                totals["rent"] += rent
-                totals["labour"] += labour
-                totals["total"] += total
-                totals["advance"] += advance
-                totals["balance"] += balance
-                lines.append(
-                    {
-                        "no": n,
-                        "date": trip.trip_date or inv.invoice_date,
-                        "invoice_no": inv.invoice_no,
-                        "lorry": (trip.truck.registration_no if trip.truck_id else "") or (inv.truck.registration_no if inv.truck_id else ""),
-                        "from_location": trip.start_location or inv.from_location or "",
-                        "destination": trip.destination or inv.destination or "",
-                        "taluka": inv.taluka or "",
-                        "district": inv.district or "",
-                        "weight": weight,
-                        "rent": rent,
-                        "labour": labour,
-                        "total": total,
-                        "advance": advance,
-                        "balance": balance,
-                    }
-                )
-        else:
-            n += 1
-            totals["weight"] += d2(inv.weight)
-            totals["rent"] += d2(inv.freight)
-            totals["labour"] += d2(inv.labour)
-            totals["total"] += d2(inv.total_amount)
-            totals["advance"] += d2(inv.advance)
-            totals["balance"] += d2(inv.balance)
-            lines.append(
-                {
-                    "no": n,
-                    "date": inv.invoice_date,
-                    "invoice_no": inv.invoice_no,
-                    "lorry": inv.truck.registration_no if inv.truck_id else "",
-                    "from_location": inv.from_location or "",
-                    "destination": inv.destination or "",
-                    "taluka": inv.taluka or "",
-                    "district": inv.district or "",
-                    "weight": inv.weight,
-                    "rent": inv.freight,
-                    "labour": inv.labour,
-                    "total": inv.total_amount,
-                    "advance": inv.advance,
-                    "balance": inv.balance,
-                }
-            )
+        linked = sorted(inv.invoice_trips.all(), key=lambda item: item.trip_id)
+        remaining_receipt = inv.received_amount
+        first_line = len(lines)
+        # Allocate invoice-level adjustments once, retaining the actual trip amounts.
+        freight_delta = inv.freight - sum((item.trip.freight_amount for item in linked), ZERO)
+        advance_delta = inv.advance - sum((item.trip.advance_received for item in linked), ZERO)
+        for index, link in enumerate(linked or [None]):
+            trip = link.trip if link else None
+            booking = trip.booking if trip else None
+            freight = (trip.freight_amount if trip else ZERO) + (freight_delta if not index else ZERO)
+            advance = (trip.advance_received if trip else ZERO) + (advance_delta if not index else ZERO)
+            labour = inv.labour if not index else ZERO
+            total = freight + labour + (inv.other_charges if not index else ZERO)
+            weight = trip.loaded_weight if trip else inv.weight
+            if not weight and booking:
+                weight = booking.total_weight
+            line = {
+                "no": len(lines) + 1,
+                "date": trip.trip_date if trip else inv.invoice_date,
+                "invoice_no": inv.invoice_no,
+                "lorry": trip.truck.registration_no if trip else (inv.truck.registration_no if inv.truck_id else ""),
+                "from_location": trip.start_location if trip else inv.from_location,
+                "destination": trip.destination if trip else inv.destination,
+                "taluka": (booking and booking.taluka) or inv.taluka or "",
+                "district": (booking and booking.district) or inv.district or "",
+                "weight": weight, "rent": booking.freight_rate if booking else inv.rate,
+                "labour": labour, "total": total, "advance": advance, "balance": total - advance,
+                "received": ZERO,
+            }
+            lines.append(line)
+        # A receipt belongs to the invoice. Apply it once across its outstanding lines.
+        for line in lines[first_line:]:
+            line["received"] = min(remaining_receipt, max(line["balance"], ZERO))
+            remaining_receipt -= line["received"]
+            line["balance"] -= line["received"]
+            for key in totals:
+                totals[key] += line[key] or ZERO
     return {
         "party": party,
         "start": start,
@@ -565,12 +562,12 @@ def invoice_statement_context(company_id, start, end, party=None):
         "date_range": f"{start.strftime('%d/%m/%Y')} TO {end.strftime('%d/%m/%Y')}",
         "lines": lines,
         "totals": totals,
-        "bill_no": f"NT/{start.strftime('%m')}" if not party else "",
+        "bill_no": lines[0]["invoice_no"] if lines and len({r["invoice_no"] for r in lines}) == 1 else "",
     }
 
 
 def invoice_print_context(invoice):
-    linked = list(invoice.invoice_trips.select_related("trip", "trip__truck").all())
+    linked = list(invoice.invoice_trips.select_related("trip", "trip__truck", "trip__booking").all())
     lines = []
     totals = {
         "weight": ZERO,
@@ -581,16 +578,20 @@ def invoice_print_context(invoice):
         "balance": ZERO,
     }
     if linked:
+        has_trip_advance = any(item.trip.advance_received for item in linked)
         for i, it in enumerate(linked, start=1):
             trip = it.trip
-            rent = d2(trip.freight_amount or invoice.freight)
-            labour = d2(invoice.labour) if len(linked) == 1 else (d2(invoice.labour) if i == 1 else ZERO)
-            total = rent + labour
+            rent = d2(trip.freight_amount if len(linked) > 1 else trip.freight_amount or invoice.freight)
+            labour = d2(invoice.labour) if i == 1 else ZERO
+            extra = d2(invoice.other_charges) if i == 1 else ZERO
+            total = rent + labour + extra
             advance = d2(trip.advance_received or 0)
-            if i == 1 and not advance:
+            if i == 1 and not has_trip_advance:
                 advance = d2(invoice.advance)
             balance = total - advance
-            weight = d2(trip.loaded_weight or invoice.weight)
+            booking = trip.booking if trip.booking_id else None
+            fallback_weight = invoice.weight if len(linked) == 1 else (booking.total_weight if booking else ZERO)
+            weight = trip.loaded_weight or fallback_weight
             totals["weight"] += weight
             totals["rent"] += rent
             totals["labour"] += labour
@@ -602,11 +603,12 @@ def invoice_print_context(invoice):
                     "no": i,
                     "date": trip.trip_date or invoice.invoice_date,
                     "invoice_no": invoice.invoice_no,
+                    "challan_no": trip.trip_no,
                     "lorry": (trip.truck.registration_no if trip.truck_id else "") or (invoice.truck.registration_no if invoice.truck_id else ""),
                     "from_location": trip.start_location or invoice.from_location or "",
                     "destination": trip.destination or invoice.destination or "",
-                    "taluka": invoice.taluka or "",
-                    "district": invoice.district or "",
+                    "taluka": (booking.taluka if booking else "") or invoice.taluka or "",
+                    "district": (booking.district if booking else "") or invoice.district or "",
                     "weight": weight,
                     "rent": rent,
                     "labour": labour,
@@ -617,7 +619,7 @@ def invoice_print_context(invoice):
             )
     else:
         totals = {
-            "weight": d2(invoice.weight),
+            "weight": invoice.weight,
             "rent": d2(invoice.freight),
             "labour": d2(invoice.labour),
             "total": d2(invoice.total_amount),
@@ -629,6 +631,7 @@ def invoice_print_context(invoice):
                 "no": 1,
                 "date": invoice.invoice_date,
                 "invoice_no": invoice.invoice_no,
+                "challan_no": invoice.invoice_no,
                 "lorry": invoice.truck.registration_no if invoice.truck_id else "",
                 "from_location": invoice.from_location or "",
                 "destination": invoice.destination or "",

@@ -2,8 +2,8 @@
 {% block title %}<title>ARBUDA | Reports</title>{% endblock %}
 {% block content %}
 <div class="container-xxl mt-3 mb-4">
-  <h4 class="fw-bold py-3 mb-2">Office paper reports</h4>
-  <p class="text-muted mb-4">Month select karo. Vakara/Voucher mate truck, invoice mate party. Open thi paper jovu, Download PDF thi file save thai.</p>
+  <h4 class="fw-bold py-3 mb-2">Monthly Reports</h4>
+  <p class="text-muted mb-4">Choose a month and year. Select a truck for Vakara or Voucher, or a customer for their invoice statement.</p>
 
   <div class="card mb-4">
     <div class="card-body">
@@ -34,7 +34,7 @@
           </select>
         </div>
         <div class="col-12 col-md-4">
-          <label class="form-label">Party (Invoice — blank = all)</label>
+          <label class="form-label">Customer (optional)</label>
           <select name="party" class="form-select" id="reportParty">
             <option value="">All parties</option>
             {% for p in tm_parties %}
@@ -51,10 +51,10 @@
       <div class="card h-100">
         <div class="card-body">
           <h5 class="fw-semibold">1. Monthly Profit &amp; Loss</h5>
-          <p class="small text-muted">Har truck ni column, Gross Income thi FAST TAG, NET TOTAL, last year same month.</p>
+          <p class="small text-muted">Compare income, expenses and net profit by truck with the same month last year.</p>
           <div class="d-flex gap-2 flex-wrap">
-            <a class="btn btn-primary" href="{% url 'tm-paper-pnl' %}?year={{ year }}&month={{ month }}">Open</a>
-            <a class="btn btn-outline-primary" href="{% url 'tm-paper-pnl' %}?year={{ year }}&month={{ month }}&download=1">Download PDF</a>
+            <a class="btn btn-primary" href="{% url 'tm-paper-pnl' %}" onclick="this.href=this.pathname+qs()">Open</a>
+            <a class="btn btn-outline-primary" href="{% url 'tm-paper-pnl' %}" onclick="this.href=this.pathname+qs()+'&download=1'">Download PDF</a>
           </div>
         </div>
       </div>
@@ -104,7 +104,7 @@ function qs() {
 }
 function openTruckReport(base, download) {
   var truck = document.getElementById('reportTruck').value;
-  if (!truck) { alert('Pehla truck select karo.'); return; }
+  if (!truck) { alert('Please select a truck first.'); document.getElementById('reportTruck').focus(); return; }
   var url = base + qs() + '&truck=' + truck;
   if (download) url += '&download=1';
   window.location.href = url;

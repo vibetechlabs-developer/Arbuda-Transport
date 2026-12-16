@@ -20,6 +20,17 @@ def company_header(company_id):
     return name, gst, address
 
 
+def company_profile_meta(company_id):
+    profile = Company_profile.objects.filter(company_id_id=company_id).first()
+    if not profile:
+        return {"pan": "", "full_address": ""}
+    parts = [p.strip() for p in (profile.address, profile.city, profile.state) if p and p.strip()]
+    full_address = ", ".join(parts)
+    if profile.pincode:
+        full_address = f"{full_address}-{profile.pincode}" if full_address else str(profile.pincode)
+    return {"pan": (profile.pan_number or "").strip(), "full_address": full_address}
+
+
 def pdf_response(filename, story, landscape_mode=False, tight=False):
     buffer = BytesIO()
     pagesize = landscape(A4) if landscape_mode else A4
@@ -27,6 +38,7 @@ def pdf_response(filename, story, landscape_mode=False, tight=False):
     doc = SimpleDocTemplate(
         buffer,
         pagesize=pagesize,
+        invariant=1,
         leftMargin=margin,
         rightMargin=margin,
         topMargin=margin,
