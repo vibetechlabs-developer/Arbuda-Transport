@@ -154,6 +154,9 @@ class Party(SoftDeleteMixin, AuditMixin):
 
     PARTY_TYPES = (("income", "Income"), ("expense", "Expense"))
     party_type = models.CharField(max_length=7, choices=PARTY_TYPES, default="")
+    expense_category = models.ForeignKey(
+        "ExpenseCategory", on_delete=models.PROTECT, null=True, blank=True, related_name="parties",
+    )
 
     company_id = models.ForeignKey(Company_user, on_delete=models.CASCADE)
     name = models.CharField(max_length=150)
@@ -432,6 +435,9 @@ class DieselEntry(SoftDeleteMixin, AuditMixin):
     truck = models.ForeignKey(Truck, on_delete=models.PROTECT)
     driver = models.ForeignKey(Driver, on_delete=models.SET_NULL, blank=True, null=True)
     trip = models.ForeignKey(Trip, on_delete=models.SET_NULL, blank=True, null=True)
+    pump_party = models.ForeignKey(
+        Party, on_delete=models.PROTECT, null=True, blank=True, related_name="diesel_bills",
+    )
     pump_name = models.CharField(max_length=150, blank=True, null=True)
     location = models.CharField(max_length=150, blank=True, null=True)
     fuel_type = models.CharField(max_length=20, default="diesel")
@@ -741,6 +747,12 @@ class PaymentEntry(SoftDeleteMixin, AuditMixin):
     company_id = models.ForeignKey(Company_user, on_delete=models.CASCADE)
     payment_date = models.DateField()
     party = models.ForeignKey(Party, on_delete=models.PROTECT)
+    diesel = models.ForeignKey(
+        DieselEntry, on_delete=models.PROTECT, null=True, blank=True, related_name="payments",
+    )
+    expense = models.ForeignKey(
+        ExpenseEntry, on_delete=models.PROTECT, null=True, blank=True, related_name="payments",
+    )
     invoice = models.ForeignKey(TransportInvoice, on_delete=models.SET_NULL, blank=True, null=True)
     booking = models.ForeignKey(Booking, on_delete=models.SET_NULL, blank=True, null=True)
     income = models.ForeignKey(IncomeEntry, on_delete=models.SET_NULL, blank=True, null=True)

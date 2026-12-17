@@ -1,18 +1,25 @@
 {% with expenses=obj.expenses.live.select_related %}
 {% if expenses %}
-  <h5>Truck Expenses</h5>
+  <h5>Booking Expenses</h5>
+  <p class="text-muted">Cash, bank, UPI and cheque expenses are marked paid. Credit expenses stay outstanding until a payment is recorded.</p>
   <div class="table-responsive mb-3">
     <table class="table">
-      <thead><tr><th>Date</th><th>Truck</th><th>Category</th><th>Description</th><th>Amount</th><th></th></tr></thead>
+      <thead><tr><th>Date</th><th>Category</th><th>Expense Party</th><th>Payment Mode</th><th>Total</th><th>Paid</th><th>Outstanding</th><th>Status</th><th></th></tr></thead>
       <tbody>
-        {% for item in expenses %}
+        {% for item in booking_expenses %}
           <tr>
             <td>{{ item.expense_date|date:"d-m-Y" }}</td>
-            <td>{{ item.truck.registration_no|default:"-" }}</td>
             <td>{{ item.category }}</td>
-            <td>{{ item.description|default:"-" }}</td>
+            <td>{{ item.expense_party.name|default:item.vendor_name|default:"-" }}</td>
+            <td>{{ item.get_payment_mode_display }}</td>
             <td>{{ item.amount }}</td>
-            <td><a href="{% url 'tm-expense-edit' item.pk %}">Edit expense</a></td>
+            <td>{{ item.paid_amount }}</td>
+            <td>{{ item.balance }}</td>
+            <td>{% if item.balance > 0 %}<span class="badge bg-label-warning">Outstanding</span>{% else %}<span class="badge bg-label-success">Paid</span>{% endif %}</td>
+            <td class="text-nowrap">
+              {% if item.balance > 0 and item.expense_party_id %}<a href="{% url 'tm-payment-form' %}?expense={{ item.pk }}">Record payment</a> · {% endif %}
+              <a href="{% url 'tm-expense-edit' item.pk %}">Edit</a>
+            </td>
           </tr>
         {% endfor %}
       </tbody>

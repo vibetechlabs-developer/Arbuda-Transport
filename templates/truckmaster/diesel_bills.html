@@ -1,0 +1,34 @@
+<section class="border-bottom pb-3">
+  <h5 class="px-3 pt-2">Diesel bills and payment status</h5>
+  <div class="px-3 d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <p class="text-muted mb-2">Outstanding is calculated automatically: Bill Total − Payments recorded. To create a diesel balance, add the bill in Diesel Management and choose <strong>Credit</strong> as Payment Mode. Cash, Bank, Cheque and UPI bills are marked paid when entered.</p>
+    <a class="btn btn-sm btn-outline-primary" href="{% url 'tm-diesel-form' %}">Add diesel bill</a>
+  </div>
+  <div class="table-responsive text-nowrap">
+    <table class="table table-sm">
+      <thead><tr><th>Date</th><th>Pump</th><th>Truck</th><th>Bill No.</th><th>Litres</th><th>Mode</th>
+        <th class="text-end">Total</th><th class="text-end">Paid</th><th class="text-end">Outstanding</th><th>Status</th></tr></thead>
+      <tbody>
+        {% for bill in diesel_page %}
+        <tr>
+          <td>{{ bill.entry_date|date:"d-m-Y" }}</td>
+          <td><a href="{% url 'tm-diesel-edit' bill.pk %}">{{ bill.pump_party.name|default:bill.pump_name|default:"Assign pump" }}</a></td>
+          <td>{{ bill.truck.registration_no }}</td><td>{{ bill.bill_number|default:bill.pk }}</td><td>{{ bill.litres }}</td>
+          <td>{{ bill.get_payment_mode_display }}</td>
+          <td class="text-end">{{ bill.total_amount }}</td><td class="text-end">{{ bill.paid_amount|floatformat:2 }}</td>
+          <td class="text-end fw-bold">{{ bill.balance|floatformat:2 }}</td>
+          <td>{% if bill.balance > 0 %}
+            {% if bill.pump_party_id %}<a class="btn btn-sm btn-outline-primary" href="{% url 'tm-payment-form' %}?party_type=expense&amp;expense_category=diesel&amp;diesel={{ bill.pk }}">Pay</a>
+            {% else %}<a href="{% url 'tm-diesel-edit' bill.pk %}">Assign pump</a>{% endif %}
+          {% else %}<span class="badge bg-label-success">Paid</span>{% endif %}</td>
+        </tr>
+        {% empty %}<tr><td colspan="10" class="text-center">No diesel bills found.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if diesel_page.has_other_pages %}<div class="px-3 mt-2">
+    {% if diesel_page.has_previous %}<a href="{% querystring bill_page=diesel_page.previous_page_number %}">Previous</a>{% endif %}
+    {{ diesel_page.number }} / {{ diesel_page.paginator.num_pages }}
+    {% if diesel_page.has_next %}<a href="{% querystring bill_page=diesel_page.next_page_number %}">Next</a>{% endif %}
+  </div>{% endif %}
+</section>

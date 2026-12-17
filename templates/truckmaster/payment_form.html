@@ -4,8 +4,10 @@
 <div class="container-xxl"><h4 class="fw-bold py-3">Payment &amp; Outstanding</h4>
 <form method="get" class="row mb-3 align-items-end">
   <div class="col-sm-4">{% include "truckmaster/party_type_filter.html" %}</div>
+  <div class="col-sm-4">{% include "truckmaster/expense_category_filter.html" %}</div>
   <div class="col-auto"><button class="btn btn-outline-primary" type="submit">Filter</button></div>
 </form>
+{% if not expense_category %}
 <div class="card mb-3"><div class="card-body">
   <h6>Outstanding invoices</h6>
   <table class="table table-sm"><tr><th>Invoice</th><th>Party</th><th>Party Type</th><th>Total</th><th>Balance</th></tr>
@@ -13,28 +15,84 @@
     {% empty %}<tr><td colspan="5" class="text-muted">No outstanding invoices</td></tr>{% endfor %}
   </table>
 </div></div>
-<div class="card"><div class="card-body"><form method="post" class="row">{% csrf_token %}
+{% endif %}
+<div class="card"><div class="card-body"><form id="payment-entry" method="post" class="row">{% csrf_token %}
   <div class="mb-3 col-sm-4"><label class="form-label">Date *</label><input type="date" class="form-control" name="payment_date" required></div>
-  <div class="mb-3 col-sm-8"><label class="form-label">Party *</label><select class="form-select" name="party" required><option value="">Select</option>{% for p in tm_parties %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select></div>
-  <div class="mb-3 col-sm-6"><label class="form-label">Invoice</label><select class="form-select" name="invoice"><option value="">--</option>{% for inv in invoices %}<option data-party="{{ inv.party_id }}" value="{{ inv.id }}">{{ inv.invoice_no }} bal {{ inv.balance }}</option>{% endfor %}</select></div>
-  <div class="mb-3 col-sm-6"><label class="form-label">Booking</label><select class="form-select" name="booking"><option value="">--</option>{% for b in bookings %}<option data-party="{{ b.party_id }}" value="{{ b.id }}">{{ b.booking_no }}</option>{% endfor %}</select></div>
-  <div class="mb-3 col-sm-4"><label class="form-label">Amount *</label><input type="number" step="0.01" class="form-control" name="amount" required></div>
+  <div class="mb-3 col-sm-8"><label class="form-label">Party *</label><select class="form-select" name="party" required><option value="">Select</option>{% for p in tm_parties %}<option value="{{ p.id }}" data-category="{{ p.expense_category.code }}" data-type="{{ p.party_type }}" {% if p.pk == chosen.pump_party_id or p.pk == chosen_expense.expense_party_id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></div>
+  <div class="mb-3 col-12" id="diesel-bill-wrap" hidden>
+    <label for="diesel-bill" class="form-label">Outstanding diesel bill *</label>
+    <select id="diesel-bill" name="diesel" class="form-select">
+      <option value="">Select a bill</option>
+      {% for bill in diesel_bills %}
+        <option value="{{ bill.pk }}" data-party="{{ bill.pump_party_id }}" data-balance="{{ bill.balance|floatformat:'2u' }}" {% if bill.pk == chosen.pk %}selected{% endif %}>{{ bill.entry_date|date:"d-m-Y" }} · {{ bill.truck.registration_no }} · Bill {{ bill.bill_number|default:bill.pk }} · Balance ₹{{ bill.balance|floatformat:2 }}</option>
+      {% endfor %}
+    </select>
+    <div id="bill-hint" class="form-text"></div>
+  </div>
+  <div class="mb-3 col-12" id="expense-bill-wrap" hidden>
+    <label for="expense-bill" class="form-label">Outstanding truck expense *</label>
+    <select id="expense-bill" name="expense" class="form-select">
+      <option value="">Select an expense</option>
+      {% for item in expense_bills %}
+        <option value="{{ item.pk }}" data-party="{{ item.expense_party_id }}" data-balance="{{ item.balance|floatformat:'2u' }}" {% if item.pk == chosen_expense.pk %}selected{% endif %}>{{ item.expense_date|date:"d-m-Y" }} · {{ item.category.name }} · {{ item.expense_party.name }} · {{ item.booking.booking_no|default:"No booking" }} · Balance ₹{{ item.balance|floatformat:2 }}</option>
+      {% endfor %}
+    </select>
+    <div id="expense-hint" class="form-text">Select the credit expense you are paying.</div>
+  </div>
+  <div class="mb-3 col-sm-6" id="invoice-wrap"><label class="form-label">Invoice</label><select class="form-select" name="invoice"><option value="">--</option>{% for inv in invoices %}<option data-party="{{ inv.party_id }}" value="{{ inv.id }}">{{ inv.invoice_no }} bal {{ inv.balance }}</option>{% endfor %}</select></div>
+  <div class="mb-3 col-sm-6" id="booking-wrap"><label class="form-label">Booking</label><select class="form-select" name="booking"><option value="">--</option>{% for b in bookings %}<option data-party="{{ b.party_id }}" value="{{ b.id }}">{{ b.booking_no }}</option>{% endfor %}</select></div>
+  <div class="mb-3 col-sm-4"><label class="form-label">Amount *</label><input type="number" step="0.01" class="form-control" name="amount" min="0.01" value="{% if chosen_expense %}{{ chosen_expense.balance }}{% elif chosen %}{{ chosen.balance }}{% endif %}" required></div>
   <div class="mb-3 col-sm-4"><label class="form-label">Mode</label><select class="form-select" name="payment_mode"><option value="">Select</option><option value="cash" {% if obj.payment_mode == 'cash' %}selected{% endif %}>Cash</option><option value="bank" {% if obj.payment_mode == 'bank' %}selected{% endif %}>Bank</option><option value="upi" {% if obj.payment_mode == 'upi' %}selected{% endif %}>UPI</option><option value="cheque" {% if obj.payment_mode == 'cheque' %}selected{% endif %}>Cheque</option></select></div>
   <div class="mb-3 col-sm-4"><label class="form-label">Reference</label><input class="form-control" name="reference_no"></div>
   <div class="mb-3 col-12"><label class="form-label">Remarks</label><input class="form-control" name="remarks"></div>
-  <div class="col-12"><button class="btn btn-primary">Save Payment</button> <a class="btn btn-outline-secondary" href="{% url 'tm-payment-list' %}{% if party_type %}?party_type={{ party_type }}{% endif %}">Back</a></div>
+  <div class="col-12"><button class="btn btn-primary">Save Payment</button> <a class="btn btn-outline-secondary" href="{% url 'tm-payment-list' %}{{ payment_query }}">Back</a></div>
 </form></div></div></div>
 <script>
 (() => {
-  const party = document.querySelector('select[name="party"]');
-  const linked = document.querySelectorAll('option[data-party]');
+  const form = document.getElementById('payment-entry');
+  const party = form.elements.party;
+  const bill = form.elements.diesel;
+  const expense = form.elements.expense;
+  const amount = form.elements.amount;
+  const expenseWrap = document.getElementById('expense-bill-wrap');
+  function updateBalance() {
+    const balance = bill.selectedOptions[0]?.dataset.balance;
+    amount.max = balance || '';
+    amount.value = balance || '';
+    document.getElementById('bill-hint').textContent = balance
+      ? 'Enter the full amount or a smaller part payment.'
+      : Array.from(bill.options).some(o => o.value && !o.disabled) ? '' : 'No outstanding diesel bills for this pump.';
+  }
+  function updateExpenseBalance() {
+    const balance = expense.selectedOptions[0]?.dataset.balance;
+    amount.max = balance || '';
+    amount.value = balance || '';
+  }
   function filterDocuments() {
-    linked.forEach(option => {
+    const pump = party.selectedOptions[0]?.dataset.category === 'diesel';
+    const expenseVendor = party.selectedOptions[0]?.dataset.type === 'expense' && !pump;
+    bill.parentElement.hidden = !pump;
+    expenseWrap.hidden = !expenseVendor;
+    form.elements.payment_mode.required = pump || expenseVendor;
+    bill.required = pump;
+    bill.disabled = !pump;
+    expense.required = expenseVendor;
+    expense.disabled = !expenseVendor;
+    for (const select of [form.elements.invoice, form.elements.booking]) {
+      const hide = pump || expenseVendor;
+      select.parentElement.hidden = hide;
+      select.disabled = hide;
+    }
+    form.querySelectorAll('option[data-party]').forEach(option => {
       const hide = option.dataset.party !== party.value;
       if (hide && option.selected) option.parentElement.value = '';
       option.hidden = option.disabled = hide;
     });
+    updateBalance();
+    if (expenseVendor) updateExpenseBalance();
   }
+  bill.addEventListener('change', updateBalance);
+  expense.addEventListener('change', updateExpenseBalance);
   party.addEventListener('change', filterDocuments);
   filterDocuments();
 })();

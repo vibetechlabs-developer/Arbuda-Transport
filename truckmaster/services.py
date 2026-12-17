@@ -39,6 +39,7 @@ ZERO = Decimal("0.00")
 MONEY = Decimal("0.01")
 
 DEFAULT_CATEGORIES = [
+    ("diesel", "Diesel", "diesel"),
     ("loading", "Loading", "voucher"),
     ("unloading", "Unloading", "voucher"),
     ("labour", "Labour", "voucher"),
