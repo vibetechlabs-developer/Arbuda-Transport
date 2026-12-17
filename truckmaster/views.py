@@ -2,12 +2,14 @@ import json
 from calendar import monthrange
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlencode
 
 from django import forms
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Case, F, OuterRef, Q, Subquery, Sum, When, DecimalField, Value
+from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -256,24 +258,111 @@ def _income_parties(company_id):
     return Party.objects.for_company(company_id).filter(party_type="income")
 
 
+def _party_categories(company_id):
+    ensure_expense_categories(company_id)
+    return ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True)
+
+
+def _diesel_bills(company_id):
+    # Cash, bank, cheque and UPI purchases were settled at the pump.
+    return DieselEntry.objects.for_company(company_id).select_related("pump_party", "truck").annotate(
+        paid_amount=Case(
+            When(payment_mode="credit", then=Sum(
+                "payments__amount", filter=Q(payments__is_deleted=False, payments__company_id_id=company_id),
+                default=Decimal("0.00"),
+            )),
+            default=F("total_amount"),
+        ),
+    ).annotate(balance=F("total_amount") - F("paid_amount")).order_by("-entry_date", "-pk")
+
+
+def _expense_bills(company_id):
+    """Credit truck expenses with live paid and outstanding totals."""
+    paid = PaymentEntry.objects.for_company(company_id).filter(
+        expense_id=OuterRef("pk"), is_deleted=False,
+    ).values("expense_id").annotate(total=Sum("amount")).values("total")[:1]
+    return ExpenseEntry.objects.for_company(company_id).select_related(
+        "expense_party", "category", "booking", "truck",
+    ).annotate(
+        credit_paid_amount=Coalesce(
+            Subquery(paid, output_field=DecimalField(max_digits=14, decimal_places=2)),
+            Value(Decimal("0.00"), output_field=DecimalField(max_digits=14, decimal_places=2)),
+        ),
+    ).annotate(
+        paid_amount=Case(
+            When(payment_mode="credit", then=F("credit_paid_amount")),
+            default=F("amount"), output_field=DecimalField(max_digits=14, decimal_places=2),
+        ),
+    ).annotate(balance=F("amount") - F("paid_amount")).order_by("-expense_date", "-pk")
+
+
 def _party_type_filter(request):
     value = request.GET.get("party_type", "")
     return value if value in dict(Party.PARTY_TYPES) else ""
 
 
+def _payment_filters(request, company_id):
+    categories = _party_categories(company_id)
+    category = categories.filter(code=request.GET.get("expense_category", "")).first()
+    party_type = "expense" if category else _party_type_filter(request)
+    params = {}
+    if party_type:
+        params["party_type"] = party_type
+    if category:
+        params["expense_category"] = category.code
+    return {
+        "party_types": Party.PARTY_TYPES, "party_type": party_type,
+        "expense_categories": categories, "expense_category": category,
+        "payment_query": "?" + urlencode(params) if params else "",
+    }
+
+
 def _list_view(request, model, template, title, columns, search_fields, date_field, create_url, extra=None, entity=""):
     company_id = _company(request)
     qs = model.objects.for_company(company_id)
-    if model in (Party, PaymentEntry):
+    if model == Party:
         party_type = _party_type_filter(request)
-        if model == PaymentEntry:
-            qs = qs.select_related("party", "invoice")
-            if party_type:
-                create_url += f"?party_type={party_type}"
-                qs = qs.filter(party__party_type=party_type)
-        elif party_type:
+        qs = qs.select_related("expense_category")
+        if party_type:
             qs = qs.filter(party_type=party_type)
-        extra = {**(extra or {}), "party_types": Party.PARTY_TYPES, "party_type": party_type}
+        extra = {"party_types": Party.PARTY_TYPES, "party_type": party_type}
+    elif model == ExpenseEntry:
+        qs = _expense_bills(company_id)
+    elif model == PaymentEntry:
+        extra = _payment_filters(request, company_id)
+        party_type, category = extra["party_type"], extra["expense_category"]
+        create_url += extra["payment_query"]
+        qs = qs.select_related("party__expense_category", "invoice", "diesel", "expense__booking")
+        if party_type:
+            qs = qs.filter(party__party_type=party_type)
+        if category:
+            qs = qs.filter(party__expense_category=category)
+            if category.code == "diesel":
+                qs = qs.filter(diesel__isnull=False)
+        if party_type != "income":
+            extra["show_expense_bills"] = not (category and category.code == "diesel")
+            vendors = Party.objects.for_company(company_id).filter(party_type="expense")
+            if category:
+                vendors = vendors.filter(expense_category=category)
+            expense_bills, _, _ = _filters(
+                request,
+                _expense_bills(company_id).filter(expense_party__in=vendors, balance__gt=0),
+                ["expense_party__name", "category__name", "description", "bill_number", "booking__booking_no"],
+                "expense_date",
+            )
+            extra["expense_page"] = Paginator(expense_bills, 20).get_page(request.GET.get("expense_page"))
+        if party_type != "income" and (not category or category.code == "diesel"):
+            bills, _, _ = _filters(request, _diesel_bills(company_id),
+                                   ["pump_name", "pump_party__name", "bill_number", "truck__registration_no"], "entry_date")
+            extra["diesel_page"] = Paginator(bills, 20).get_page(request.GET.get("bill_page"))
+            if category and request.GET.get("export"):
+                exported = _export_if_requested(request, bills, "diesel_bills", [
+                    ("entry_date", "Date"), ("pump_name", "Pump"), ("truck.registration_no", "Truck"),
+                    ("bill_number", "Bill No"), ("total_amount", "Total"), ("paid_amount", "Paid"),
+                    ("balance", "Outstanding"),
+                ])
+                if exported:
+                    return exported
     qs, start, end = _filters(request, qs, search_fields, date_field)
     exported = _export_if_requested(request, qs, title.lower().replace(" ", "_"), columns)
     if exported:
@@ -586,6 +675,7 @@ def party_list(request):
     columns = [
         ("name", "Party Name"),
         ("get_party_type_display", "Party Type"),
+        ("expense_category.name", "Expense Category"),
         ("contact_number", "Contact"),
         ("gstin", "GSTIN"),
         ("city", "City"),
@@ -607,6 +697,8 @@ def party_list(request):
 def party_form(request, pk=None):
     company_id = _company(request)
     obj = get_object_or_404(Party.objects.for_company(company_id), pk=pk) if pk else Party(company_id_id=company_id)
+    categories = _party_categories(company_id)
+    original_category = obj.expense_category_id
     if request.method == "POST":
         obj.name = (request.POST.get("name") or "").strip()
         obj.party_type = request.POST.get("party_type", "")
@@ -616,9 +708,19 @@ def party_form(request, pk=None):
         obj.city = request.POST.get("city")
         obj.state = request.POST.get("state")
         obj.notes = request.POST.get("notes")
+        obj.expense_category = None
+        if obj.party_type == "expense":
+            obj.expense_category = categories.filter(pk=_int(request.POST.get("expense_category"))).first()
+        error = None
         if obj.party_type not in dict(Party.PARTY_TYPES):
-            messages.error(request, "Select Income or Expense for this party.")
-            return render(request, "truckmaster/party_form.html", _base_ctx(request, obj=obj))
+            error = "Select Income or Expense for this party."
+        elif obj.party_type == "expense" and not obj.expense_category_id:
+            error = "Select an expense category."
+        elif pk and original_category != obj.expense_category_id and obj.diesel_bills.filter(is_deleted=False).exists():
+            error = "This party has diesel bills. Keep its Diesel category."
+        if error:
+            messages.error(request, error)
+            return render(request, "truckmaster/party_form.html", _base_ctx(request, obj=obj, categories=categories))
         _assign_common(obj, request, company_id)
         try:
             obj.save()
@@ -629,7 +731,7 @@ def party_form(request, pk=None):
     return render(
         request,
         "truckmaster/party_form.html",
-        _base_ctx(request, obj=obj),
+        _base_ctx(request, obj=obj, categories=categories),
     )
 
 
@@ -639,6 +741,9 @@ def party_delete(request, pk):
     obj = get_object_or_404(Party.objects.for_company(_company(request)), pk=pk)
     if Booking.objects.filter(party=obj, is_deleted=False).exists():
         messages.error(request, "Party has bookings and cannot be deleted.")
+        return redirect("tm-party-list")
+    if obj.diesel_bills.filter(is_deleted=False).exists():
+        messages.error(request, "This party has diesel bills and cannot be deleted.")
         return redirect("tm-party-list")
     obj.soft_delete()
     messages.success(request, "Party deleted.")
@@ -708,9 +813,9 @@ class ExpenseEntryForm(forms.ModelForm):
         self.fields["expense_date"].required = not for_booking
         self.fields["payment_mode"].required = for_booking
         self.fields["payment_mode"].choices = [("", "Select"), *ExpenseEntry.PAYMENT_MODES]
-        self.fields["category"].queryset = ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True)
+        self.fields["category"].queryset = ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True).exclude(code="diesel")
         self.fields["category"].empty_label = "Select"
-        vendors = Party.objects.for_company(company_id).filter(party_type="expense")
+        vendors = Party.objects.for_company(company_id).filter(party_type="expense").exclude(expense_category__code="diesel")
         self.fields["expense_party"].queryset = vendors
         self.fields["expense_party"].empty_label = "Select expense party"
         self.keep_vendor = bool(self.instance.vendor_name) and not vendors.filter(pk=self.instance.expense_party_id).exists()
@@ -726,6 +831,10 @@ class ExpenseEntryForm(forms.ModelForm):
     def clean(self):
         data = super().clean()
         category = data.get("category")
+        if data.get("payment_mode") == "credit" and not data.get("expense_party"):
+            self.add_error("expense_party", "Select the expense party for a credit expense.")
+        if category and category.code == "other" and (data.get("custom_category") or "").casefold() == "diesel":
+            self.add_error("custom_category", "Use Diesel Management to record a diesel bill.")
         if category and category.code == "other" and not (data.get("custom_category") or "").strip():
             self.add_error("custom_category", "Enter a category name.")
         return data
@@ -738,7 +847,7 @@ class ExpenseEntryForm(forms.ModelForm):
             entry.vendor_name = None
         if entry.category.code == "other":
             name = " ".join(self.cleaned_data["custom_category"].split())
-            categories = ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True)
+            categories = ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True).exclude(code="diesel")
             category = categories.filter(name__iexact=name).first()
             if category is None:
                 category, _ = categories.get_or_create(
@@ -775,7 +884,7 @@ def booking_form(request, pk=None):
         request.POST if submitted else None, request.FILES if submitted else None,
         prefix="expenses", form_kwargs={"company_id": company_id, "for_booking": True},
     )
-    categories = list(ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True))
+    categories = list(ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True).exclude(code="diesel"))
     other_id = next((c.pk for c in categories if c.code == "other"), None)
     if request.method == "POST":
         obj.booking_date = parse_date(request.POST.get("booking_date"), timezone.localdate())
@@ -849,6 +958,7 @@ def booking_form(request, pk=None):
     return render(request, "truckmaster/booking_form.html", _base_ctx(
         request, obj=obj, expenses=expenses, categories=categories, other_id=other_id,
         tm_parties=_income_parties(company_id),
+        booking_expenses=_expense_bills(company_id).filter(booking=obj) if obj.pk else [],
     ))
 
 
@@ -859,7 +969,10 @@ def booking_detail(request, pk):
     return render(
         request,
         "truckmaster/booking_detail.html",
-        _base_ctx(request, obj=obj, trips=obj.trips.filter(is_deleted=False)),
+        _base_ctx(
+            request, obj=obj, trips=obj.trips.filter(is_deleted=False),
+            booking_expenses=_expense_bills(company_id).filter(booking=obj),
+        ),
     )
 
 
@@ -1121,32 +1234,52 @@ def diesel_list(request):
 @session_required
 def diesel_form(request, pk=None):
     company_id = _company(request)
+    pumps = Party.objects.for_company(company_id).filter(
+        party_type="expense", expense_category__code="diesel",
+        expense_category__company_id_id=company_id, expense_category__is_active=True,
+    )
     obj = get_object_or_404(DieselEntry.objects.for_company(company_id), pk=pk) if pk else DieselEntry(company_id_id=company_id)
     if request.method == "POST":
         obj.entry_date = parse_date(request.POST.get("entry_date"), timezone.localdate())
-        obj.truck_id = request.POST.get("truck")
-        obj.driver_id = request.POST.get("driver") or None
-        obj.trip_id = request.POST.get("trip") or None
-        obj.pump_name = request.POST.get("pump_name")
+        obj.truck = get_object_or_404(Truck.objects.for_company(company_id), pk=_int(request.POST.get("truck")))
+        obj.driver_id = _int(request.POST.get("driver")) or None
+        obj.trip_id = _int(request.POST.get("trip")) or None
+        obj.pump_party = get_object_or_404(pumps, pk=_int(request.POST.get("pump_party")))
+        obj.pump_name = obj.pump_party.name
         obj.location = request.POST.get("location")
         obj.fuel_type = request.POST.get("fuel_type") or "diesel"
         obj.litres = _dec(request.POST.get("litres"))
         obj.rate_per_litre = _dec(request.POST.get("rate_per_litre"))
         obj.odometer = _int(request.POST.get("odometer"))
-        obj.payment_mode = request.POST.get("payment_mode") or "cash"
+        obj.payment_mode = request.POST.get("payment_mode", "")
         obj.bill_number = request.POST.get("bill_number")
         if request.FILES.get("bill_attachment"):
             obj.bill_attachment = request.FILES["bill_attachment"]
         obj.duplicate_hash = money_hash(company_id, obj.truck_id, obj.entry_date, obj.bill_number or obj.litres, obj.pump_name, obj.odometer)
         _assign_common(obj, request, company_id)
         try:
-            obj.save()
-            recompute_diesel(obj)
+            with transaction.atomic():
+                if obj.payment_mode not in dict(DieselEntry.PAYMENT_MODES):
+                    raise ValueError("Choose a payment mode. Select Credit for an unpaid bill.")
+                if not obj.litres.is_finite() or not obj.rate_per_litre.is_finite() or obj.litres <= 0 or obj.rate_per_litre <= 0:
+                    raise ValueError("Litres and rate must be positive.")
+                if pk:
+                    locked = DieselEntry.objects.for_company(company_id).select_for_update().get(pk=pk)
+                    paid = locked.payments.filter(is_deleted=False).aggregate(total=Sum("amount"))["total"]
+                    if paid and (locked.pump_party_id != obj.pump_party_id or obj.payment_mode != "credit"
+                                 or d2(obj.litres * obj.rate_per_litre) < paid):
+                        raise ValueError("This bill has payments. Keep the pump and Credit mode, and check the total.")
+                obj.save()
+                recompute_diesel(obj)
             messages.success(request, f"Diesel entry saved. Total {obj.total_amount}.")
             return redirect("tm-diesel-list")
+        except ValueError as exc:
+            messages.error(request, str(exc))
         except IntegrityError:
             messages.error(request, "Duplicate diesel transaction detected.")
-    return render(request, "truckmaster/diesel_form.html", _base_ctx(request, obj=obj, trips=Trip.objects.for_company(company_id)))
+    return render(request, "truckmaster/diesel_form.html", _base_ctx(
+        request, obj=obj, trips=Trip.objects.for_company(company_id).select_related("truck"), pumps=pumps,
+    ))
 
 
 @session_required
@@ -1157,6 +1290,9 @@ def expense_list(request):
         ("truck.registration_no", "Truck"),
         ("category.name", "Category"),
         ("amount", "Amount"),
+        ("payment_mode", "Payment Mode"),
+        ("paid_amount", "Paid"),
+        ("balance", "Outstanding"),
         ("trip.trip_no", "Trip"),
         ("vendor_name", "Expense Party"),
         ("bill_number", "Bill No"),
@@ -1170,7 +1306,7 @@ def expense_form(request, pk=None):
     ensure_expense_categories(company_id)
     is_edit = pk is not None
     obj = get_object_or_404(ExpenseEntry.objects.for_company(company_id), pk=pk) if is_edit else ExpenseEntry(company_id_id=company_id)
-    categories = list(ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True))
+    categories = list(ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True).exclude(code="diesel"))
     other_id = next((c.pk for c in categories if c.code == "other"), None)
 
     if is_edit:
@@ -1656,24 +1792,35 @@ def payment_list(request):
         ("payment_date", "Date"),
         ("party.name", "Party"),
         ("party.get_party_type_display", "Party Type"),
+        ("party.expense_category.name", "Category"),
+        ("diesel.bill_number", "Diesel Bill"),
+        ("expense.bill_number", "Expense Bill"),
+        ("expense.booking.booking_no", "Booking"),
         ("invoice.invoice_no", "Invoice"),
         ("amount", "Amount"),
         ("payment_mode", "Mode"),
         ("reference_no", "Reference"),
     ]
-    return _list_view(request, PaymentEntry, "truckmaster/crud_list.html", "Payment & Outstanding", columns, ["reference_no", "party__name"], "payment_date", reverse("tm-payment-form"), entity="payment")
+    return _list_view(request, PaymentEntry, "truckmaster/crud_list.html", "Payment & Outstanding", columns, ["reference_no", "party__name", "diesel__bill_number", "expense__bill_number", "expense__description"], "payment_date", reverse("tm-payment-form"), entity="payment")
 
 
 @session_required
 def payment_form(request, pk=None):
     company_id = _company(request)
-    party_type = _party_type_filter(request)
+    filters = _payment_filters(request, company_id)
+    party_type, category = filters["party_type"], filters["expense_category"]
     parties = Party.objects.for_company(company_id)
     if party_type:
         parties = parties.filter(party_type=party_type)
+    if category:
+        parties = parties.filter(expense_category=category)
     outstanding = (TransportInvoice.objects.for_company(company_id)
                    .filter(party__in=parties).exclude(status__in=["paid", "cancelled"]).select_related("party"))
     bookings = Booking.objects.for_company(company_id).filter(party__in=parties)
+    bills = _diesel_bills(company_id).filter(pump_party__in=parties, payment_mode="credit", balance__gt=0)
+    expense_bills = _expense_bills(company_id).filter(expense_party__in=parties, balance__gt=0)
+    chosen = bills.filter(pk=_int(request.GET.get("diesel"))).first() if request.GET.get("diesel") else None
+    chosen_expense = expense_bills.filter(pk=_int(request.GET.get("expense"))).first() if request.GET.get("expense") else None
     obj = PaymentEntry(company_id_id=company_id)
     if request.method == "POST":
         obj.payment_date = parse_date(request.POST.get("payment_date"), timezone.localdate())
@@ -1687,21 +1834,52 @@ def payment_form(request, pk=None):
         obj.reference_no = request.POST.get("reference_no")
         obj.remarks = request.POST.get("remarks")
         _assign_common(obj, request, company_id)
-        with transaction.atomic():
-            obj.save()
-            if obj.invoice_id:
-                apply_payment_to_invoice(obj.invoice, obj.amount)
-            if obj.booking_id and obj.booking:
-                income = IncomeEntry.objects.for_company(company_id).filter(booking=obj.booking, is_deleted=False).first()
-                apply_payment_to_income(income, obj.amount)
-        messages.success(request, "Payment recorded.")
-        url = reverse("tm-payment-list")
-        return redirect(f"{url}?party_type={party_type}" if party_type else url)
+        try:
+            with transaction.atomic():
+                is_pump = obj.party.party_type == "expense" and obj.party.expense_category_id and obj.party.expense_category.code == "diesel"
+                if request.POST.get("expense"):
+                    if is_pump or obj.invoice_id or obj.booking_id:
+                        raise ValueError("Select a valid outstanding truck expense.")
+                    expense = get_object_or_404(
+                        ExpenseEntry.objects.for_company(company_id).select_for_update(),
+                        pk=_int(request.POST["expense"]), expense_party=obj.party, payment_mode="credit",
+                    )
+                    balance_data = _expense_bills(company_id).get(pk=expense.pk)
+                    if not obj.amount.is_finite() or obj.amount <= 0 or obj.amount > balance_data.balance or obj.amount != d2(obj.amount):
+                        raise ValueError(f"Enter a positive payment up to the remaining balance of {balance_data.balance}.")
+                    if request.POST.get("payment_mode") not in ("cash", "bank", "upi", "cheque"):
+                        raise ValueError("Select a valid payment mode.")
+                    obj.expense = expense
+                elif is_pump or request.POST.get("diesel"):
+                    if not is_pump or obj.invoice_id or obj.booking_id or not request.POST.get("diesel"):
+                        raise ValueError("Select an outstanding diesel bill for this pump.")
+                    bill = get_object_or_404(
+                        DieselEntry.objects.for_company(company_id).select_for_update(),
+                        pk=_int(request.POST["diesel"]), pump_party=obj.party, payment_mode="credit",
+                    )
+                    chosen = _diesel_bills(company_id).get(pk=bill.pk)
+                    if not obj.amount.is_finite() or obj.amount <= 0 or obj.amount > chosen.balance or obj.amount != d2(obj.amount):
+                        raise ValueError(f"Enter a positive payment up to the remaining balance of {chosen.balance}.")
+                    if request.POST.get("payment_mode") not in ("cash", "bank", "upi", "cheque"):
+                        raise ValueError("Select a valid payment mode.")
+                    obj.diesel = bill
+                obj.save()
+                if obj.invoice_id:
+                    apply_payment_to_invoice(obj.invoice, obj.amount)
+                if obj.booking_id and obj.booking:
+                    income = IncomeEntry.objects.for_company(company_id).filter(booking=obj.booking, is_deleted=False).first()
+                    apply_payment_to_income(income, obj.amount)
+        except ValueError as exc:
+            messages.error(request, str(exc))
+        else:
+            messages.success(request, "Payment recorded.")
+            return redirect(reverse("tm-payment-list") + filters["payment_query"])
     return render(
         request,
         "truckmaster/payment_form.html",
         _base_ctx(request, obj=obj, invoices=outstanding, bookings=bookings, outstanding=outstanding,
-                  tm_parties=parties, party_types=Party.PARTY_TYPES, party_type=party_type),
+                  tm_parties=parties.select_related("expense_category"), diesel_bills=bills,
+                  expense_bills=expense_bills, chosen=chosen, chosen_expense=chosen_expense, **filters),
     )
 
 

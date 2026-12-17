@@ -386,6 +386,51 @@ class TruckMasterModelTests(TestCase):
         )
         self.assertEqual(driver.name, "Ramesh")
 
+    def test_diesel_party_bills_and_payments(self):
+        from truckmaster.models import DieselEntry, PaymentEntry
+        from truckmaster.views import _diesel_bills
+
+        session = self.client.session
+        session["company_info"] = {"company_id": self.company.pk}
+        session.save()
+        create = reverse("tm-party-form")
+        self.assertContains(self.client.get(create), "Diesel")
+        category = ExpenseCategory.objects.get(company_id=self.company, code="diesel")
+        self.assertEqual(self.client.post(create, {
+            "name": "Highway Fuel", "party_type": "expense", "expense_category": category.pk,
+        }).status_code, 302)
+        pump = Party.objects.get(name="Highway Fuel")
+        vendor = Party.objects.create(company_id=self.company, name="Garage", party_type="expense")
+        truck = Truck.objects.create(company_id=self.company, registration_no="GJ01AA1122")
+        url = reverse("tm-diesel-form")
+        self.assertEqual(list(self.client.get(url).context["pumps"]), [pump])
+        data = dict(entry_date="2026-02-01", truck=truck.pk, pump_party=pump.pk, litres="50",
+                    rate_per_litre="90", payment_mode="credit", bill_number="FUEL-1")
+        self.assertEqual(self.client.post(url, {**data, "pump_party": vendor.pk}).status_code, 404)
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        bill = DieselEntry.objects.get()
+        self.assertEqual(bill.pump_name, pump.name)
+        self.assertEqual(bill.total_amount, 4500)
+        self.assertEqual(self.client.post(url, {**data, "bill_number": "FUEL-2", "payment_mode": "cash"}).status_code, 302)
+        bills = _diesel_bills(self.company.pk)
+        self.assertEqual(bills.get(bill_number="FUEL-2").balance, 0)
+        listing = reverse("tm-payment-list")
+        self.assertNotContains(self.client.get(listing, {"party_type": "income"}), "FUEL-1")
+        result = self.client.get(listing, {"expense_category": "diesel"})
+        self.assertContains(result, "FUEL-1")
+        self.assertContains(result, "4500.00")
+        pay = reverse("tm-payment-form") + f"?expense_category=diesel&diesel={bill.pk}"
+        self.assertContains(self.client.get(pay), "FUEL-1")
+        self.assertNotContains(self.client.get(pay), "FUEL-2")
+        payment = dict(payment_date="2026-02-02", party=pump.pk, diesel=bill.pk, amount="1500", payment_mode="upi")
+        self.assertEqual(self.client.post(pay, payment).status_code, 302)
+        self.assertEqual(bills.get(pk=bill.pk).balance, 3000)
+        self.assertEqual(self.client.post(pay, {**payment, "amount": "3100"}).status_code, 200)
+        self.assertEqual(self.client.post(pay, {**payment, "amount": "3000"}).status_code, 302)
+        self.assertEqual(bills.get(pk=bill.pk).balance, 0)
+        self.assertEqual(PaymentEntry.objects.filter(diesel=bill).count(), 2)
+        self.assertEqual(DieselEntry.objects.count(), 2)
+
     def test_party_type_and_payment_filters(self):
         from truckmaster.models import PaymentEntry
 
@@ -397,7 +442,8 @@ class TruckMasterModelTests(TestCase):
         self.assertEqual(self.client.post(form, {"name": "Invalid", "party_type": "bad"}).status_code, 200)
         self.assertFalse(Party.objects.exists())
         for kind, name in (("income", "Customer One"), ("expense", "Vendor Two")):
-            self.assertEqual(self.client.post(form, {"name": name, "party_type": kind}).status_code, 302)
+            category = ExpenseCategory.objects.get(company_id=self.company, code="parking")
+            self.assertEqual(self.client.post(form, {"name": name, "party_type": kind, "expense_category": category.pk}).status_code, 302)
             party = Party.objects.get(name=name, party_type=kind)
             PaymentEntry.objects.create(company_id=self.company, party=party, payment_date=date(2026, 3, 1), amount=50)
             TransportInvoice.objects.create(company_id=self.company, party=party, invoice_no=kind.upper(),

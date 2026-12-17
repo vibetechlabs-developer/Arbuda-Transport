@@ -12,6 +12,14 @@
     </select>
     <div class="form-text">Income for customers who pay you. Expense for parties you pay.</div>
   </div>
+  <div class="mb-3 col-sm-6" id="expense-category-wrap" hidden>
+    <label class="form-label" for="expense_category">Expense Category *</label>
+    <select class="form-select" name="expense_category" id="expense_category">
+      <option value="">Select expense category</option>
+      {% for c in categories %}<option value="{{ c.pk }}" {% if obj.expense_category_id == c.pk %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+    </select>
+    <div class="form-text">Choose Diesel to list this party as a pump in Diesel Management.</div>
+  </div>
   <div class="mb-3 col-sm-6"><label class="form-label">Contact</label><input class="form-control" name="contact_number" value="{{ obj.contact_number|default_if_none:'' }}"></div>
   <div class="mb-3 col-sm-6"><label class="form-label">GSTIN</label><input class="form-control" name="gstin" value="{{ obj.gstin|default_if_none:'' }}"></div>
   <div class="mb-3 col-sm-6"><label class="form-label">City</label><input class="form-control" name="city" value="{{ obj.city|default_if_none:'' }}"></div>
@@ -20,4 +28,17 @@
   <div class="mb-3 col-12"><label class="form-label">Notes</label><textarea class="form-control" name="notes">{{ obj.notes|default_if_none:'' }}</textarea></div>
   <div class="col-12"><button class="btn btn-primary">Save</button> <a class="btn btn-outline-secondary" href="{% url 'tm-party-list' %}">Back</a></div>
 </form></div></div></div>
+<script>
+(() => {
+  const type = document.getElementById('party_type');
+  const category = document.getElementById('expense_category');
+  function showCategory() {
+    category.required = type.value === 'expense';
+    category.disabled = !category.required;
+    document.getElementById('expense-category-wrap').hidden = !category.required;
+  }
+  type.addEventListener('change', showCategory);
+  showCategory();
+})();
+</script>
 {% endblock %}

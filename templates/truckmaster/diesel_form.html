@@ -6,15 +6,23 @@
   <div class="mb-3 col-sm-4"><label class="form-label">Date *</label><input type="date" class="form-control" name="entry_date" value="{{ obj.entry_date|date:'Y-m-d' }}" required></div>
   <div class="mb-3 col-sm-4"><label class="form-label">Truck *</label><select class="form-select" name="truck" required><option value="">Select</option>{% for t in tm_trucks %}<option value="{{ t.id }}" {% if obj.truck_id == t.id %}selected{% endif %}>{{ t.registration_no }}</option>{% endfor %}</select></div>
   <div class="mb-3 col-sm-4"><label class="form-label">Driver</label><select class="form-select" name="driver"><option value="">Select</option>{% for d in tm_drivers %}<option value="{{ d.id }}" {% if obj.driver_id == d.id %}selected{% endif %}>{{ d.name }}</option>{% endfor %}</select></div>
-  <div class="mb-3 col-sm-4"><label class="form-label">Trip</label><select class="form-select" name="trip"><option value="">--</option>{% for t in trips %}<option value="{{ t.id }}" {% if obj.trip_id == t.id %}selected{% endif %}>{{ t.trip_no }}</option>{% endfor %}</select></div>
-  <div class="mb-3 col-sm-4"><label class="form-label">Pump Name</label><input class="form-control" name="pump_name" value="{{ obj.pump_name|default_if_none:'' }}"></div>
+  <div class="mb-3 col-sm-4"><label class="form-label">Trip</label><select class="form-select" name="trip"><option value="">No trip / not linked</option>{% for t in trips %}<option value="{{ t.id }}" {% if obj.trip_id == t.id %}selected{% endif %}>{{ t.trip_no }} · {{ t.trip_date|date:"d-m-Y" }} · {{ t.start_location }} → {{ t.destination }} · {{ t.truck.registration_no }}</option>{% endfor %}</select><small class="form-text">Choose by date, route and truck if you don’t remember the trip number.</small></div>
+  <div class="mb-3 col-sm-4">
+    <label class="form-label" for="pump_party">Pump Name *</label>
+    <select class="form-select" id="pump_party" name="pump_party" required>
+      <option value="">Select diesel pump</option>
+      {% for pump in pumps %}<option value="{{ pump.pk }}" {% if obj.pump_party_id == pump.pk %}selected{% endif %}>{{ pump.name }}</option>{% endfor %}
+    </select>
+    {% if obj.pump_name and not obj.pump_party_id %}<small>Previous pump: {{ obj.pump_name }}</small>{% endif %}
+    {% if not pumps %}<div class="form-text"><a href="{% url 'tm-party-form' %}">Add a party</a> with type Expense and category Diesel.</div>{% endif %}
+  </div>
   <div class="mb-3 col-sm-4"><label class="form-label">Location</label><input class="form-control" name="location" value="{{ obj.location|default_if_none:'' }}"></div>
   <div class="mb-3 col-sm-4"><label class="form-label">Fuel Type</label><input class="form-control" name="fuel_type" value="{{ obj.fuel_type|default_if_none:'' }}"></div>
-  <div class="mb-3 col-sm-4"><label class="form-label">Litres *</label><input type="number" step="0.001" class="form-control" name="litres" id="litres" value="{{ obj.litres|default_if_none:'' }}" required></div>
-  <div class="mb-3 col-sm-4"><label class="form-label">Rate / Litre *</label><input type="number" step="0.01" class="form-control" name="rate_per_litre" id="rate_per_litre" value="{{ obj.rate_per_litre|default_if_none:'' }}" required></div>
+  <div class="mb-3 col-sm-4"><label class="form-label">Litres *</label><input type="number" step="0.001" class="form-control" name="litres" min="0.001" id="litres" value="{{ obj.litres|default_if_none:'' }}" required></div>
+  <div class="mb-3 col-sm-4"><label class="form-label">Rate / Litre *</label><input type="number" step="0.01" class="form-control" name="rate_per_litre" min="0.01" id="rate_per_litre" value="{{ obj.rate_per_litre|default_if_none:'' }}" required></div>
   <div class="mb-3 col-sm-4"><label class="form-label">Total (auto)</label><input class="form-control" id="diesel_total" value="{{ obj.total_amount|default_if_none:'' }}" readonly></div>
   <div class="mb-3 col-sm-4"><label class="form-label">Odometer</label><input type="number" class="form-control" name="odometer" value="{{ obj.odometer|default_if_none:'' }}"></div>
-  <div class="mb-3 col-sm-4"><label class="form-label">Payment Mode</label><select class="form-select" name="payment_mode"><option value="">Select</option>{% for c,l in obj.PAYMENT_MODES %}<option value="{{ c }}" {% if obj.payment_mode == c %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+  <div class="mb-3 col-sm-4"><label class="form-label">Payment Mode *</label><select class="form-select" name="payment_mode" required><option value="">Select</option>{% for c,l in obj.PAYMENT_MODES %}<option value="{{ c }}" {% if obj.payment_mode == c %}selected{% endif %}>{{ l }}</option>{% endfor %}</select><small>Choose Credit for unpaid bills. All other modes count as paid.</small></div>
   <div class="mb-3 col-sm-4"><label class="form-label">Bill Number</label><input class="form-control" name="bill_number" value="{{ obj.bill_number|default_if_none:'' }}"></div>
   <div class="mb-3 col-sm-6"><label class="form-label">Bill Attachment</label><input type="file" class="form-control" name="bill_attachment"></div>
   <div class="col-12"><button class="btn btn-primary">Save</button> <a class="btn btn-outline-secondary" href="{% url 'tm-diesel-list' %}">Back</a></div>

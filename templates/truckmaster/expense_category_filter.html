@@ -1,0 +1,13 @@
+<label for="expense-category-filter" class="form-label">Expense Category</label>
+<select class="form-select" id="expense-category-filter" name="expense_category">
+  <option value="">All categories</option>
+  {% for c in expense_categories %}<option value="{{ c.code }}" {% if expense_category.pk == c.pk %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+</select>
+<script>
+(() => {
+  const type = document.getElementById('party-type-filter');
+  const category = document.getElementById('expense-category-filter');
+  category.addEventListener('change', () => { if (category.value) type.value = 'expense'; });
+  type.addEventListener('change', () => { if (type.value !== 'expense') category.value = ''; });
+})();
+</script>

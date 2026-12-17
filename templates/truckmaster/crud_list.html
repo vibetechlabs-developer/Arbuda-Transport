@@ -24,6 +24,9 @@
         {% endif %}
         {% if party_types %}
         <div class="col-6 col-md-3">{% include "truckmaster/party_type_filter.html" %}</div>
+        {% if entity == "payment" %}
+        <div class="col-6 col-md-3">{% include "truckmaster/expense_category_filter.html" %}</div>
+        {% endif %}
         {% else %}
         <div class="col-6 col-md-2">
           <select class="form-select" name="truck">
@@ -52,6 +55,14 @@
           <a class="btn btn-outline-secondary" href="{{ request.path }}">Reset</a>
         </div>
       </form>
+      {% if entity == "payment" %}
+        {% if diesel_page or expense_category.code == "diesel" %}{% include "truckmaster/diesel_bills.html" %}{% endif %}
+        {% if show_expense_bills %}{% include "truckmaster/expense_bills.html" %}{% endif %}
+        {% if expense_category.code == "diesel" %}
+          {% if page_obj %}<h5 class="px-3 pt-3">Payments recorded for diesel credit bills</h5>{% endif %}
+        {% else %}<h5 class="px-3 pt-3">Recorded payments</h5>{% endif %}
+      {% endif %}
+      {% if entity != "payment" or expense_category.code != "diesel" or page_obj %}
       <div class="table-responsive text-nowrap">
         <table class="table">
           <thead style="position:sticky;top:0;background:white;outline:2px solid #d9dee3;">
@@ -98,6 +109,9 @@
         Page {{ page_obj.number }} / {{ page_obj.paginator.num_pages }}
         {% if page_obj.has_next %}<a href="{% querystring page=page_obj.next_page_number %}">Next</a>{% endif %}
       </div>
+      {% endif %}
+      {% elif entity == "payment" and expense_category.code == "diesel" %}
+        <p class="px-3 pt-3 text-muted">Diesel bill amounts paid by Cash, Bank, Cheque or UPI are shown as Paid above. Credit bill payments are also included in each bill’s Paid and Outstanding totals.</p>
       {% endif %}
     </div>
   </div>
