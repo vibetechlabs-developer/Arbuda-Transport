@@ -1,0 +1,25 @@
+{% extends 'masterpage.html' %}
+{% block title %}<title>ARBUDA | All Payment Entries</title>{% endblock %}
+{% block content %}
+<div class="container-xxl mt-3">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <h4 class="fw-bold mb-0">All Payment Entries</h4>
+    <div class="d-flex gap-2"><a class="btn btn-outline-primary" href="{% url 'tm-payment-list' %}">Outstanding</a><a class="btn btn-outline-primary" href="{% url 'tm-payment-history' %}">Payment History</a></div>
+  </div>
+  <div class="card"><div class="card-body">
+    <p class="text-muted">Includes old and current invoices, diesel bills, expenses, manual entries and income ledger records, including cleared entries. Ledger records can also appear as invoices. Use Payment History for recorded settlements.</p>
+    <form method="get" class="row g-3 align-items-end mb-4">
+      <div class="col-md-4"><label class="form-label" for="party">Party / Company</label><input class="form-control" id="party" name="party" value="{{ party }}" placeholder="Search party name"></div>
+      <div class="col-md-3"><label class="form-label" for="source">Category</label><select class="form-select" id="source" name="source"><option value="">All categories</option>{% for item in sources %}<option {% if source == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
+      <div class="col-md-2"><label class="form-label" for="direction">Type</label><select class="form-select" id="direction" name="direction"><option value="">All types</option><option value="receive" {% if direction == 'receive' %}selected{% endif %}>Receive</option><option value="pay" {% if direction == 'pay' %}selected{% endif %}>Pay</option></select></div>
+      <div class="col-md-3 d-flex gap-2"><button class="btn btn-primary">Search</button><a class="btn btn-outline-secondary" href="{% url 'tm-payment-register' %}">Reset</a></div>
+    </form>
+    <div class="table-responsive"><table class="table table-hover align-middle">
+      <thead><tr><th>Date</th><th>Type</th><th>Party</th><th>Category</th><th>Reference</th><th class="text-end">Amount</th><th class="text-end">Balance</th><th>Status</th></tr></thead>
+      <tbody>{% for row in rows %}<tr><td>{{ row.day|date:'d-m-Y' }}</td><td>{% if row.direction == 'receive' %}Receive{% else %}Pay{% endif %}</td><td>{{ row.party }}</td><td>{{ row.source }}</td><td>{{ row.reference }}</td><td class="text-end">₹{{ row.amount|floatformat:2 }}</td><td class="text-end">₹{{ row.balance|floatformat:2 }}</td><td>{{ row.status }}</td></tr>
+      {% empty %}<tr><td colspan="8" class="text-center text-muted py-4">No entries found for this company and filters.</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% if rows.has_other_pages %}<div class="d-flex gap-3 align-items-center">{% if rows.has_previous %}<a href="?{% if query %}{{ query }}&amp;{% endif %}page={{ rows.previous_page_number }}">Previous</a>{% endif %}<span>Page {{ rows.number }} of {{ rows.paginator.num_pages }}</span>{% if rows.has_next %}<a href="?{% if query %}{{ query }}&amp;{% endif %}page={{ rows.next_page_number }}">Next</a>{% endif %}</div>{% endif %}
+  </div></div>
+</div>
+{% endblock %}
