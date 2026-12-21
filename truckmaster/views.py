@@ -2,6 +2,7 @@ import json
 from calendar import monthrange
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from django import forms
@@ -33,6 +34,7 @@ from truckmaster.models import (
     LoanEmiPayment,
     MaintenanceEntry,
     Party,
+    PartyOutstanding,
     PaymentEntry,
     RoundTrip,
     TollEntry,
@@ -53,7 +55,7 @@ from truckmaster.paper import (
     voucher_month_context,
 )
 from truckmaster.paper_pdf import invoice_statement_pdf, pnl_pdf, vakara_pdf, voucher_month_pdf
-from truckmaster.reports import company_header, company_profile_meta, export_rows, voucher_pdf
+from truckmaster.reports import company_header, company_profile_meta, export_rows, pdf_response, table_story, voucher_pdf
 from truckmaster.services import (
     actor,
     apply_payment_to_income,
@@ -267,7 +269,7 @@ def _diesel_bills(company_id):
     # Cash, bank, cheque and UPI purchases were settled at the pump.
     return DieselEntry.objects.for_company(company_id).select_related("pump_party", "truck").annotate(
         paid_amount=Case(
-            When(payment_mode="credit", then=Sum(
+            When(payment_mode__in=["credit", "cheque"], then=Sum(
                 "payments__amount", filter=Q(payments__is_deleted=False, payments__company_id_id=company_id),
                 default=Decimal("0.00"),
             )),
@@ -329,40 +331,42 @@ def _list_view(request, model, template, title, columns, search_fields, date_fie
     elif model == ExpenseEntry:
         qs = _expense_bills(company_id)
     elif model == PaymentEntry:
-        extra = _payment_filters(request, company_id)
-        party_type, category = extra["party_type"], extra["expense_category"]
-        create_url += extra["payment_query"]
+        extra = {}
+        party_type, category = "", None
         qs = qs.select_related("party__expense_category", "invoice", "diesel", "expense__booking")
-        if party_type:
-            qs = qs.filter(party__party_type=party_type)
-        if category:
-            qs = qs.filter(party__expense_category=category)
-            if category.code == "diesel":
-                qs = qs.filter(diesel__isnull=False)
+        if not party_type or party_type == "income":
+            receivables = TransportInvoice.objects.for_company(company_id).filter(
+                party__party_type="income", status__in=["unpaid", "partial"],
+            ).select_related("party", "truck").order_by("-invoice_date", "-pk")
+            receivables, _, _ = _filters(
+                request, receivables,
+                ["invoice_no", "party__name", "truck__registration_no"], "invoice_date",
+            )
+            extra["receivables"] = Paginator(receivables, 20).get_page(request.GET.get("invoice_page"))
+            extra["receivables_total"] = receivables.aggregate(total=Sum("balance"))["total"] or Decimal("0.00")
+            extra["show_receivables"] = True
         if party_type != "income":
-            extra["show_expense_bills"] = not (category and category.code == "diesel")
             vendors = Party.objects.for_company(company_id).filter(party_type="expense")
-            if category:
-                vendors = vendors.filter(expense_category=category)
             expense_bills, _, _ = _filters(
                 request,
                 _expense_bills(company_id).filter(expense_party__in=vendors, balance__gt=0),
                 ["expense_party__name", "category__name", "description", "bill_number", "booking__booking_no"],
                 "expense_date",
             )
+            extra["truck_expense_outstanding_total"] = expense_bills.aggregate(total=Sum("balance"))["total"] or Decimal("0.00")
             extra["expense_page"] = Paginator(expense_bills, 20).get_page(request.GET.get("expense_page"))
-        if party_type != "income" and (not category or category.code == "diesel"):
+            extra["show_expense_bills"] = True
+        if party_type != "income":
+            extra["show_diesel_bills"] = True
             bills, _, _ = _filters(request, _diesel_bills(company_id),
                                    ["pump_name", "pump_party__name", "bill_number", "truck__registration_no"], "entry_date")
+            extra["diesel_outstanding_total"] = bills.aggregate(total=Sum("balance"))["total"] or Decimal("0.00")
             extra["diesel_page"] = Paginator(bills, 20).get_page(request.GET.get("bill_page"))
-            if category and request.GET.get("export"):
-                exported = _export_if_requested(request, bills, "diesel_bills", [
-                    ("entry_date", "Date"), ("pump_name", "Pump"), ("truck.registration_no", "Truck"),
-                    ("bill_number", "Bill No"), ("total_amount", "Total"), ("paid_amount", "Paid"),
-                    ("balance", "Outstanding"),
-                ])
-                if exported:
-                    return exported
+        extra["show_payables"] = party_type != "income"
+        extra["payables_total"] = (
+            extra.get("diesel_outstanding_total", Decimal("0.00"))
+            + extra.get("truck_expense_outstanding_total", Decimal("0.00"))
+        )
     qs, start, end = _filters(request, qs, search_fields, date_field)
     exported = _export_if_requested(request, qs, title.lower().replace(" ", "_"), columns)
     if exported:
@@ -793,12 +797,13 @@ class ExpenseEntryForm(forms.ModelForm):
     class Meta:
         model = ExpenseEntry
         fields = (
-            "expense_date", "category", "custom_category", "amount",
+            "expense_date", "truck", "category", "custom_category", "amount",
             "description", "expense_party", "bill_number",
             "payment_mode", "attachment", "remarks",
         )
         labels = {
             "expense_date": "Date",
+            "truck": "Truck No",
             "expense_party": "Expense Party",
             "bill_number": "Bill No",
             "payment_mode": "Payment Mode",
@@ -811,6 +816,9 @@ class ExpenseEntryForm(forms.ModelForm):
         if not self.instance.pk:
             self.initial.update(amount=None, payment_mode="")
         self.fields["expense_date"].required = not for_booking
+        self.fields["truck"].queryset = Truck.objects.for_company(company_id)
+        self.fields["truck"].required = False
+        self.fields["truck"].empty_label = "Select truck number"
         self.fields["payment_mode"].required = for_booking
         self.fields["payment_mode"].choices = [("", "Select"), *ExpenseEntry.PAYMENT_MODES]
         self.fields["category"].queryset = ExpenseCategory.objects.filter(company_id_id=company_id, is_active=True).exclude(code="diesel")
@@ -1266,7 +1274,7 @@ def diesel_form(request, pk=None):
                 if pk:
                     locked = DieselEntry.objects.for_company(company_id).select_for_update().get(pk=pk)
                     paid = locked.payments.filter(is_deleted=False).aggregate(total=Sum("amount"))["total"]
-                    if paid and (locked.pump_party_id != obj.pump_party_id or obj.payment_mode != "credit"
+                    if paid and (locked.pump_party_id != obj.pump_party_id or obj.payment_mode not in ("credit", "cheque")
                                  or d2(obj.litres * obj.rate_per_litre) < paid):
                         raise ValueError("This bill has payments. Keep the pump and Credit mode, and check the total.")
                 obj.save()
@@ -1786,22 +1794,338 @@ def invoice_detail(request, pk):
     return render(request, "truckmaster/paper_invoice.html", shell)
 
 
+def _outstanding_rows(company_id):
+    """Present open balances from their original records without copying them."""
+    receive, pay = [], []
+
+    def append(target, key, date_value, party, description, reference, amount, edit_url=None):
+        if amount > 0:
+            target.append(SimpleNamespace(pk=key, entry_date=date_value, party=party,
+                                          description=description, reference_no=reference, amount=amount, edit_url=edit_url))
+
+    for entry in PartyOutstanding.objects.for_company(company_id).filter(status="open").select_related("party"):
+        append(receive if entry.direction == "receive" else pay, f"manual:{entry.pk}", entry.entry_date,
+               entry.party, entry.description, entry.reference_no, entry.amount)
+    for invoice in TransportInvoice.objects.for_company(company_id).filter(status__in=["unpaid", "partial"], balance__gt=0).select_related("party"):
+        append(receive, f"invoice:{invoice.pk}", invoice.invoice_date, invoice.party,
+               "Transport invoice", invoice.invoice_no, invoice.balance)
+    for bill in _diesel_bills(company_id).filter(balance__gt=0):
+        append(pay, f"diesel:{bill.pk}", bill.entry_date, bill.pump_party or SimpleNamespace(name=bill.pump_name or "Unassigned pump"),
+               "Diesel bill", bill.bill_number, bill.balance,
+               reverse("tm-diesel-edit", args=[bill.pk]) if not bill.pump_party_id else None)
+    for expense in _expense_bills(company_id).filter(balance__gt=0):
+        append(pay, f"expense:{expense.pk}", expense.expense_date,
+               expense.expense_party or SimpleNamespace(name=expense.vendor_name or "Unassigned party"),
+               expense.description or expense.category.name, expense.bill_number, expense.balance,
+               reverse("tm-expense-edit", args=[expense.pk]) if not expense.expense_party_id else None)
+    for rows in (receive, pay):
+        rows.sort(key=lambda row: (row.entry_date, row.pk), reverse=True)
+    return receive, pay
+
+
+def _payment_history_rows(company_id):
+    """Combine recorded settlements and bills entered as immediately paid."""
+    rows = []
+
+    def add(key, day, direction, party, category_key, category, details, reference, amount, mode):
+        rows.append(SimpleNamespace(
+            pk=key, cleared_date=day, direction=direction, party=party or "Unassigned party",
+            category_key=category_key, category=category, details=details, reference=reference or "-",
+            amount=amount, mode=mode or "-",
+        ))
+
+    payments = PaymentEntry.objects.for_company(company_id).select_related(
+        "party__expense_category", "outstanding_entry", "invoice", "diesel", "expense__category",
+        "booking", "income",
+    )
+    linked_manual = set()
+    for payment in payments:
+        manual = payment.outstanding_entry
+        if manual:
+            linked_manual.add(manual.pk)
+        direction = (manual.direction if manual else
+                     "pay" if payment.diesel_id or payment.expense_id else
+                     "receive" if payment.invoice_id or payment.income_id or payment.booking_id else
+                     "pay" if payment.party.party_type == "expense" else "receive")
+        if payment.diesel_id:
+            key, category, details = "diesel", "Diesel", "Diesel bill"
+            reference = payment.diesel.bill_number
+        elif payment.expense_id:
+            key, category = f"expense:{payment.expense.category_id}", payment.expense.category.name
+            details = payment.expense.description or category
+            reference = payment.expense.bill_number
+        elif payment.invoice_id:
+            key, category, details = "invoice", "Transport Invoice", "Transport invoice"
+            reference = payment.invoice.invoice_no
+        elif manual:
+            cat = payment.party.expense_category if direction == "pay" else None
+            key, category = (f"expense:{cat.pk}", cat.name) if cat else ("manual", "Other")
+            details, reference = manual.description, manual.reference_no
+        else:
+            key, category = ("income", "Income") if direction == "receive" else ("manual", "Other")
+            details, reference = payment.remarks or "Payment", payment.reference_no
+        add(f"payment:{payment.pk}", payment.payment_date, direction, payment.party.name,
+            key, category, details, payment.reference_no or reference, payment.amount,
+            payment.get_payment_mode_display())
+
+    for entry in PartyOutstanding.objects.for_company(company_id).filter(status="paid").exclude(
+        pk__in=linked_manual
+    ).select_related("party__expense_category"):
+        cat = entry.party.expense_category if entry.direction == "pay" else None
+        key, category = (f"expense:{cat.pk}", cat.name) if cat else ("manual", "Other")
+        add(f"manual:{entry.pk}", entry.cleared_date or entry.entry_date, entry.direction,
+            entry.party.name, key, category, entry.description, entry.reference_no, entry.amount,
+            entry.get_payment_mode_display())
+
+    for bill in DieselEntry.objects.for_company(company_id).filter(
+        payment_mode__in=["cash", "bank", "upi"]
+    ).select_related("pump_party"):
+        add(f"diesel:{bill.pk}", bill.entry_date, "pay",
+            bill.pump_party.name if bill.pump_party else bill.pump_name,
+            "diesel", "Diesel", "Diesel bill (paid on entry)", bill.bill_number,
+            bill.total_amount, bill.get_payment_mode_display())
+
+    for bill in ExpenseEntry.objects.for_company(company_id).exclude(payment_mode="credit").select_related(
+        "expense_party", "category"
+    ):
+        add(f"expense:{bill.pk}", bill.expense_date, "pay",
+            bill.expense_party.name if bill.expense_party else bill.vendor_name,
+            f"expense:{bill.category_id}", bill.category.name, bill.description or bill.category.name,
+            bill.bill_number, bill.amount, bill.get_payment_mode_display())
+    rows.sort(key=lambda row: (row.cleared_date, row.pk), reverse=True)
+    return rows
+
+
+@session_required
+def payment_history(request):
+    company_id = _company(request)
+    all_rows = _payment_history_rows(company_id)
+    categories = sorted({row.category_key: row.category for row in all_rows}.items(), key=lambda item: item[1].lower())
+    parties = sorted({row.party for row in all_rows}, key=str.lower)
+    party = request.GET.get("party", "").strip()
+    category = request.GET.get("category", "")
+    direction = request.GET.get("direction", "")
+    start = parse_date(request.GET.get("start"))
+    end = parse_date(request.GET.get("end"))
+    rows = [row for row in all_rows
+            if (not party or party.casefold() in row.party.casefold())
+            and (not category or row.category_key == category)
+            and (direction not in ("receive", "pay") or row.direction == direction)
+            and (not start or row.cleared_date >= start)
+            and (not end or row.cleared_date <= end)]
+    params = request.GET.copy()
+    params.pop("page", None)
+    return render(request, "truckmaster/payment_history.html", _base_ctx(
+        request, rows=Paginator(rows, 25).get_page(request.GET.get("page")),
+        categories=categories, parties=parties, party=party, category=category, direction=direction,
+        start=request.GET.get("start", ""), end=request.GET.get("end", ""),
+        query=params.urlencode(), received_total=sum((r.amount for r in rows if r.direction == "receive"), Decimal("0")),
+        paid_total=sum((r.amount for r in rows if r.direction == "pay"), Decimal("0")),
+    ))
+
+
+@session_required
+def payment_history_pdf(request):
+    company_id = _company(request)
+    ids = set(request.GET.getlist("ids"))
+    rows = [row for row in _payment_history_rows(company_id) if row.pk in ids]
+    if not ids or len(rows) != len(ids):
+        messages.error(request, "Select valid payment history entries.")
+        return redirect("tm-payment-history")
+    data = [(r.cleared_date.strftime("%d-%m-%Y"), "Received" if r.direction == "receive" else "Paid",
+             r.party, r.category, r.reference, f"INR {r.amount:.2f}", r.mode) for r in rows]
+    response = pdf_response("payment_history.pdf", table_story(
+        "Payment History", ["Date", "Type", "Party", "Category", "Reference", "Amount", "Mode"],
+        data, company_id, subtitle=f"Selected entries: {len(rows)}"), landscape_mode=True)
+    if request.GET.get("view") == "1":
+        response["Content-Disposition"] = response["Content-Disposition"].replace("attachment", "inline", 1)
+    return response
+
+
 @session_required
 def payment_list(request):
-    columns = [
-        ("payment_date", "Date"),
-        ("party.name", "Party"),
-        ("party.get_party_type_display", "Party Type"),
-        ("party.expense_category.name", "Category"),
-        ("diesel.bill_number", "Diesel Bill"),
-        ("expense.bill_number", "Expense Bill"),
-        ("expense.booking.booking_no", "Booking"),
-        ("invoice.invoice_no", "Invoice"),
-        ("amount", "Amount"),
-        ("payment_mode", "Mode"),
-        ("reference_no", "Reference"),
-    ]
-    return _list_view(request, PaymentEntry, "truckmaster/crud_list.html", "Payment & Outstanding", columns, ["reference_no", "party__name", "diesel__bill_number", "expense__bill_number", "expense__description"], "payment_date", reverse("tm-payment-form"), entity="payment")
+    company_id = _company(request)
+    received, payable = _outstanding_rows(company_id)
+    context = _base_ctx(
+        request,
+        title="Payment & Outstanding",
+        receive_entries=Paginator(received, 20).get_page(request.GET.get("receive_page")),
+        pay_entries=Paginator(payable, 20).get_page(request.GET.get("pay_page")),
+        receive_total=sum((row.amount for row in received), Decimal("0.00")),
+        pay_total=sum((row.amount for row in payable), Decimal("0.00")),
+        tm_parties=Party.objects.for_company(company_id),
+        today=timezone.localdate(),
+    )
+    return render(request, "truckmaster/payment_outstanding.html", context)
+
+
+@session_required
+def outstanding_form(request):
+    company_id = _company(request)
+    direction = request.POST.get("direction") if request.method == "POST" else request.GET.get("direction", "receive")
+    if direction not in ("receive", "pay"):
+        direction = "receive"
+    if request.method == "POST":
+        party_type = "income" if direction == "receive" else "expense"
+        party = get_object_or_404(Party.objects.for_company(company_id), pk=_int(request.POST.get("party")), party_type=party_type)
+        description = (request.POST.get("description") or "").strip()
+        amount = _dec(request.POST.get("amount"))
+        entry_date = parse_date(request.POST.get("entry_date"))
+        if not description or len(description) > 255:
+            messages.error(request, "Enter a short description for this outstanding entry.")
+        elif not entry_date or not amount.is_finite() or amount <= 0 or amount != d2(amount):
+            messages.error(request, "Enter a valid date and amount greater than zero.")
+        else:
+            entry = PartyOutstanding(
+                company_id_id=company_id, party=party, direction=direction,
+                entry_date=entry_date, description=description, amount=amount,
+                reference_no=(request.POST.get("reference_no") or "").strip(),
+                remarks=(request.POST.get("remarks") or "").strip(),
+            )
+            _assign_common(entry, request, company_id)
+            entry.save()
+            messages.success(request, "Outstanding entry added. Mark it paid/received when the amount clears.")
+            return redirect("tm-payment-list")
+    allowed_type = "income" if direction == "receive" else "expense"
+    return render(request, "truckmaster/outstanding_form.html", _base_ctx(
+        request, direction=direction,
+        tm_parties=Party.objects.for_company(company_id).filter(party_type=allowed_type),
+        today=timezone.localdate(),
+    ))
+
+
+@session_required
+@require_POST
+def outstanding_clear(request):
+    company_id = _company(request)
+    direction = request.POST.get("direction")
+    source_ids = list(dict.fromkeys(request.POST.getlist("source_ids")))
+    ids = list(dict.fromkeys(_int(v) for v in request.POST.getlist("entry_ids") if _int(v)))
+    if direction not in ("receive", "pay") or not (ids or source_ids):
+        messages.error(request, "Select one or more outstanding entries first.")
+        return redirect("tm-payment-list")
+    clear_date = parse_date(request.POST.get("cleared_date")) or timezone.localdate()
+    mode = request.POST.get("payment_mode")
+    if mode not in ("cash", "bank", "upi", "cheque"):
+        messages.error(request, "Choose how the payment was received or paid.")
+        return redirect("tm-payment-list")
+    try:
+        with transaction.atomic():
+            sources = []
+            for token in source_ids:
+                kind, separator, raw_pk = token.partition(":")
+                if not separator or not raw_pk.isdigit() or kind not in ("manual", "invoice", "diesel", "expense"):
+                    raise ValueError("Invalid outstanding selection.")
+                if kind == "manual":
+                    ids.append(int(raw_pk))
+                else:
+                    sources.append((kind, int(raw_pk)))
+            selected = list(PartyOutstanding.objects.for_company(company_id).select_for_update().filter(
+                pk__in=ids, direction=direction, status="open",
+            ))
+            if len(selected) != len(ids):
+                raise ValueError("Some selected entries are no longer outstanding. Refresh and select again.")
+            for entry in selected:
+                entry.status = "paid"
+                entry.cleared_date = clear_date
+                entry.payment_mode = mode
+                entry.save(update_fields=["status", "cleared_date", "payment_mode", "updated_at"])
+                payment = PaymentEntry(
+                    company_id_id=company_id, payment_date=clear_date, party=entry.party,
+                    outstanding_entry=entry, amount=entry.amount, payment_mode=mode,
+                    reference_no=entry.reference_no, remarks=entry.description,
+                )
+                _assign_common(payment, request, company_id)
+                payment.save()
+            for kind, pk in sources:
+                if kind == "invoice" and direction == "receive":
+                    entry = TransportInvoice.objects.for_company(company_id).select_for_update().filter(
+                        pk=pk, status__in=["unpaid", "partial"], balance__gt=0,
+                    ).first()
+                    if not entry:
+                        raise ValueError("An invoice is no longer outstanding. Refresh and select again.")
+                    party, amount, link = entry.party, entry.balance, {"invoice": entry}
+                elif kind == "diesel" and direction == "pay":
+                    bill = DieselEntry.objects.for_company(company_id).select_for_update().filter(pk=pk).first()
+                    if not bill or not bill.pump_party_id:
+                        raise ValueError("Assign a pump party to the diesel bill before recording payment.")
+                    balance = _diesel_bills(company_id).get(pk=pk).balance
+                    party, amount, link = bill.pump_party, balance, {"diesel": bill}
+                elif kind == "expense" and direction == "pay":
+                    bill = ExpenseEntry.objects.for_company(company_id).select_for_update().filter(pk=pk).first()
+                    if not bill or not bill.expense_party_id:
+                        raise ValueError("Assign an expense party before recording payment.")
+                    balance = _expense_bills(company_id).get(pk=pk).balance
+                    party, amount, link = bill.expense_party, balance, {"expense": bill}
+                else:
+                    raise ValueError("Select entries from the same payment direction.")
+                if amount <= 0:
+                    raise ValueError("An entry is already cleared. Refresh and select again.")
+                payment = PaymentEntry(company_id_id=company_id, payment_date=clear_date,
+                                       party=party, amount=amount, payment_mode=mode, **link)
+                _assign_common(payment, request, company_id)
+                payment.save()
+                if kind == "invoice":
+                    apply_payment_to_invoice(entry, amount)
+    except ValueError as exc:
+        messages.error(request, str(exc))
+    else:
+        label = "received" if direction == "receive" else "paid"
+        messages.success(request, f"{len(selected) + len(sources)} entries marked {label} and moved to Payment History.")
+    return redirect("tm-payment-list")
+
+
+@session_required
+def outstanding_pdf(request):
+    company_id = _company(request)
+    tokens = list(dict.fromkeys(request.GET.getlist("ids")))
+    source_tokens = [value for value in tokens if ":" in value]
+    ids = list(dict.fromkeys(_int(v) for v in tokens if _int(v)))
+    if source_tokens:
+        receive, pay = _outstanding_rows(company_id)
+        lookup = {row.pk: (direction, row) for direction, rows in (("receive", receive), ("pay", pay)) for row in rows}
+        if ids or any(token not in lookup for token in source_tokens):
+            messages.error(request, "Select valid outstanding entries to create a PDF.")
+            return redirect("tm-payment-list")
+        direction = lookup[source_tokens[0]][0]
+        if any(lookup[token][0] != direction for token in source_tokens):
+            messages.error(request, "Select entries from one payment direction.")
+            return redirect("tm-payment-list")
+        entries = [lookup[token][1] for token in source_tokens]
+        title = "Money to Receive" if direction == "receive" else "Money to Pay"
+        rows = [(e.entry_date.strftime("%d-%m-%Y"), e.party.name, e.description,
+                 e.reference_no or "-", f"INR {e.amount:.2f}") for e in entries]
+        total = sum((e.amount for e in entries), Decimal("0.00"))
+        response = pdf_response(f"{direction}_entries.pdf", table_story(
+            title, ["Date", "Party", "Details", "Reference", "Amount"], rows, company_id,
+            subtitle=f"Selected entries: {len(entries)} | Total: INR {total:.2f}"), landscape_mode=True)
+        if request.GET.get("view") == "1":
+            response["Content-Disposition"] = response["Content-Disposition"].replace("attachment", "inline", 1)
+        return response
+    entries = list(PartyOutstanding.objects.for_company(company_id).filter(pk__in=ids).select_related("party"))
+    if not entries or len(entries) != len(ids):
+        messages.error(request, "Select valid entries to create a PDF.")
+        return redirect("tm-payment-list")
+    direction = entries[0].direction
+    if any(entry.direction != direction for entry in entries):
+        messages.error(request, "Create a PDF for received entries or paid entries, one type at a time.")
+        return redirect("tm-payment-list")
+    title = "Money to Receive" if direction == "receive" else "Money to Pay"
+    rows = [(
+        entry.entry_date.strftime("%d-%m-%Y"), entry.party.name, entry.description,
+        entry.reference_no or "-", f"₹{entry.amount:.2f}", entry.get_status_display(),
+        entry.cleared_date.strftime("%d-%m-%Y") if entry.cleared_date else "-",
+    ) for entry in entries]
+    total = sum((entry.amount for entry in entries), Decimal("0.00"))
+    response = pdf_response(
+        f"{direction}_entries.pdf",
+        table_story(title, ["Date", "Party", "Details", "Reference", "Amount", "Status", "Cleared Date"], rows,
+                    company_id, subtitle=f"Selected entries: {len(entries)} | Total: ₹{total:.2f}"),
+        landscape_mode=True,
+    )
+    if request.GET.get("view") == "1":
+        response["Content-Disposition"] = response["Content-Disposition"].replace("attachment", "inline", 1)
+    return response
 
 
 @session_required
@@ -1816,11 +2140,21 @@ def payment_form(request, pk=None):
         parties = parties.filter(expense_category=category)
     outstanding = (TransportInvoice.objects.for_company(company_id)
                    .filter(party__in=parties).exclude(status__in=["paid", "cancelled"]).select_related("party"))
+    chosen_invoice = outstanding.filter(pk=_int(request.GET.get("invoice"))).first() if request.GET.get("invoice") else None
+    selected_invoice_ids = [_int(value) for value in request.GET.getlist("invoice_ids") if _int(value)]
+    selected_invoices = list(outstanding.filter(pk__in=selected_invoice_ids).select_related("party"))
+    selected_invoice_total = sum((d2(row.balance) for row in selected_invoices), Decimal("0.00"))
     bookings = Booking.objects.for_company(company_id).filter(party__in=parties)
-    bills = _diesel_bills(company_id).filter(pump_party__in=parties, payment_mode="credit", balance__gt=0)
+    bills = _diesel_bills(company_id).filter(pump_party__in=parties, payment_mode__in=["credit", "cheque"], balance__gt=0)
     expense_bills = _expense_bills(company_id).filter(expense_party__in=parties, balance__gt=0)
     chosen = bills.filter(pk=_int(request.GET.get("diesel"))).first() if request.GET.get("diesel") else None
+    selected_diesel_ids = [_int(value) for value in request.GET.getlist("diesel_ids") if _int(value)]
+    selected_diesels = list(bills.filter(pk__in=selected_diesel_ids).select_related("pump_party", "truck"))
+    selected_diesel_total = sum((d2(row.balance) for row in selected_diesels), Decimal("0.00"))
     chosen_expense = expense_bills.filter(pk=_int(request.GET.get("expense"))).first() if request.GET.get("expense") else None
+    selected_expense_ids = [_int(value) for value in request.GET.getlist("expense_ids") if _int(value)]
+    selected_expenses = list(expense_bills.filter(pk__in=selected_expense_ids).select_related("expense_party", "category"))
+    selected_expense_total = sum((d2(row.balance) for row in selected_expenses), Decimal("0.00"))
     obj = PaymentEntry(company_id_id=company_id)
     if request.method == "POST":
         obj.payment_date = parse_date(request.POST.get("payment_date"), timezone.localdate())
@@ -1837,7 +2171,109 @@ def payment_form(request, pk=None):
         try:
             with transaction.atomic():
                 is_pump = obj.party.party_type == "expense" and obj.party.expense_category_id and obj.party.expense_category.code == "diesel"
-                if request.POST.get("expense"):
+                diesel_ids = [_int(value) for value in request.POST.getlist("diesel_ids") if _int(value)]
+                if not diesel_ids and request.POST.get("diesel"):
+                    diesel_ids = [_int(request.POST.get("diesel"))]
+                invoice_ids = [_int(value) for value in request.POST.getlist("invoice_ids") if _int(value)]
+                expense_ids = [_int(value) for value in request.POST.getlist("expense_ids") if _int(value)]
+                bulk_ids = sum(bool(ids) for ids in (invoice_ids, expense_ids, diesel_ids))
+                if bulk_ids > 1:
+                    raise ValueError("Select entries from one section at a time.")
+                if invoice_ids:
+                    if obj.party.party_type != "income" or obj.booking_id or obj.expense_id or is_pump:
+                        raise ValueError("Select customer invoices for one customer only.")
+                    locked_invoices = list(
+                        TransportInvoice.objects.for_company(company_id).select_for_update()
+                        .filter(pk__in=set(invoice_ids), party=obj.party, status__in=["unpaid", "partial"])
+                    )
+                    if len(locked_invoices) != len(set(invoice_ids)):
+                        raise ValueError("One or more selected invoices are no longer outstanding for this customer.")
+                    available = sum((d2(row.balance) for row in locked_invoices), Decimal("0.00"))
+                    if not obj.amount.is_finite() or obj.amount <= 0 or obj.amount > available or obj.amount != d2(obj.amount):
+                        raise ValueError(f"Enter a payment up to the selected invoices' total outstanding of {available}.")
+                    if obj.payment_mode not in ("cash", "bank", "upi", "cheque"):
+                        raise ValueError("Select a valid payment mode.")
+                    remaining_payment = d2(obj.amount)
+                    for invoice in sorted(locked_invoices, key=lambda row: (row.invoice_date, row.pk)):
+                        allocation = min(remaining_payment, d2(invoice.balance))
+                        if allocation > 0:
+                            payment = PaymentEntry(
+                                company_id_id=company_id, payment_date=obj.payment_date, party=obj.party,
+                                invoice=invoice, amount=allocation, payment_mode=obj.payment_mode,
+                                reference_no=obj.reference_no, remarks=obj.remarks,
+                            )
+                            _assign_common(payment, request, company_id)
+                            payment.save()
+                            apply_payment_to_invoice(invoice, allocation)
+                            remaining_payment = d2(remaining_payment - allocation)
+                    obj = None
+                elif expense_ids:
+                    if obj.party.party_type != "expense" or obj.booking_id or obj.invoice_id or is_pump:
+                        raise ValueError("Select truck expenses for one expense party only.")
+                    locked_expenses = list(
+                        ExpenseEntry.objects.for_company(company_id).select_for_update()
+                        .filter(pk__in=set(expense_ids), expense_party=obj.party, payment_mode="credit")
+                    )
+                    if len(locked_expenses) != len(set(expense_ids)):
+                        raise ValueError("One or more selected expenses are no longer outstanding for this party.")
+                    balances = {row.pk: _expense_bills(company_id).get(pk=row.pk).balance for row in locked_expenses}
+                    available = sum((d2(value) for value in balances.values()), Decimal("0.00"))
+                    if not obj.amount.is_finite() or obj.amount <= 0 or obj.amount > available or obj.amount != d2(obj.amount):
+                        raise ValueError(f"Enter a payment up to the selected expenses' total outstanding of {available}.")
+                    if obj.payment_mode not in ("cash", "bank", "upi", "cheque"):
+                        raise ValueError("Select a valid payment mode.")
+                    remaining_payment = d2(obj.amount)
+                    for expense in sorted(locked_expenses, key=lambda row: (row.expense_date, row.pk)):
+                        allocation = min(remaining_payment, d2(balances[expense.pk]))
+                        if allocation > 0:
+                            payment = PaymentEntry(
+                                company_id_id=company_id, payment_date=obj.payment_date, party=obj.party,
+                                expense=expense, amount=allocation, payment_mode=obj.payment_mode,
+                                reference_no=obj.reference_no, remarks=obj.remarks,
+                            )
+                            _assign_common(payment, request, company_id)
+                            payment.save()
+                            remaining_payment = d2(remaining_payment - allocation)
+                    obj = None
+                elif diesel_ids:
+                    if not is_pump or obj.invoice_id or obj.booking_id or request.POST.get("expense"):
+                        raise ValueError("Select diesel bills for one pump only.")
+                    locked_bills = list(
+                        DieselEntry.objects.for_company(company_id).select_for_update()
+                        .filter(pk__in=set(diesel_ids), pump_party=obj.party, payment_mode__in=["credit", "cheque"])
+                    )
+                    if len(locked_bills) != len(set(diesel_ids)):
+                        raise ValueError("One or more selected bills are no longer outstanding for this pump.")
+                    bill_balances = {row.pk: _diesel_bills(company_id).get(pk=row.pk).balance for row in locked_bills}
+                    available = sum((d2(value) for value in bill_balances.values()), Decimal("0.00"))
+                    if not obj.amount.is_finite() or obj.amount <= 0 or obj.amount > available or obj.amount != d2(obj.amount):
+                        raise ValueError(f"Enter a payment up to the selected bills' total outstanding of {available}.")
+                    if request.POST.get("payment_mode") not in ("cash", "bank", "upi", "cheque"):
+                        raise ValueError("Select a valid payment mode.")
+                    remaining_payment = d2(obj.amount)
+                    for bill in sorted(locked_bills, key=lambda row: (row.entry_date, row.pk)):
+                        allocation = min(remaining_payment, d2(bill_balances[bill.pk]))
+                        if allocation > 0:
+                            payment = PaymentEntry(
+                                company_id_id=company_id, payment_date=obj.payment_date, party=obj.party,
+                                diesel=bill, amount=allocation, payment_mode=obj.payment_mode,
+                                reference_no=obj.reference_no, remarks=obj.remarks,
+                            )
+                            _assign_common(payment, request, company_id)
+                            payment.save()
+                            remaining_payment = d2(remaining_payment - allocation)
+                    if remaining_payment > 0:
+                        raise ValueError("Payment could not be fully allocated. Refresh and try again.")
+                    obj = None
+                if obj is not None and obj.invoice_id:
+                    invoice = get_object_or_404(
+                        TransportInvoice.objects.for_company(company_id).select_for_update(),
+                        pk=obj.invoice_id, party=obj.party, status__in=["unpaid", "partial"],
+                    )
+                    if not obj.amount.is_finite() or obj.amount <= 0 or obj.amount > invoice.balance or obj.amount != d2(obj.amount):
+                        raise ValueError(f"Enter a positive payment up to the invoice balance of {invoice.balance}.")
+                    obj.invoice = invoice
+                if obj is not None and request.POST.get("expense"):
                     if is_pump or obj.invoice_id or obj.booking_id:
                         raise ValueError("Select a valid outstanding truck expense.")
                     expense = get_object_or_404(
@@ -1850,12 +2286,12 @@ def payment_form(request, pk=None):
                     if request.POST.get("payment_mode") not in ("cash", "bank", "upi", "cheque"):
                         raise ValueError("Select a valid payment mode.")
                     obj.expense = expense
-                elif is_pump or request.POST.get("diesel"):
+                elif obj is not None and (is_pump or request.POST.get("diesel")):
                     if not is_pump or obj.invoice_id or obj.booking_id or not request.POST.get("diesel"):
                         raise ValueError("Select an outstanding diesel bill for this pump.")
                     bill = get_object_or_404(
                         DieselEntry.objects.for_company(company_id).select_for_update(),
-                        pk=_int(request.POST["diesel"]), pump_party=obj.party, payment_mode="credit",
+                        pk=_int(request.POST["diesel"]), pump_party=obj.party, payment_mode__in=["credit", "cheque"],
                     )
                     chosen = _diesel_bills(company_id).get(pk=bill.pk)
                     if not obj.amount.is_finite() or obj.amount <= 0 or obj.amount > chosen.balance or obj.amount != d2(obj.amount):
@@ -1863,10 +2299,11 @@ def payment_form(request, pk=None):
                     if request.POST.get("payment_mode") not in ("cash", "bank", "upi", "cheque"):
                         raise ValueError("Select a valid payment mode.")
                     obj.diesel = bill
-                obj.save()
-                if obj.invoice_id:
+                if obj is not None:
+                    obj.save()
+                if obj is not None and obj.invoice_id:
                     apply_payment_to_invoice(obj.invoice, obj.amount)
-                if obj.booking_id and obj.booking:
+                if obj is not None and obj.booking_id and obj.booking:
                     income = IncomeEntry.objects.for_company(company_id).filter(booking=obj.booking, is_deleted=False).first()
                     apply_payment_to_income(income, obj.amount)
         except ValueError as exc:
@@ -1879,7 +2316,11 @@ def payment_form(request, pk=None):
         "truckmaster/payment_form.html",
         _base_ctx(request, obj=obj, invoices=outstanding, bookings=bookings, outstanding=outstanding,
                   tm_parties=parties.select_related("expense_category"), diesel_bills=bills,
-                  expense_bills=expense_bills, chosen=chosen, chosen_expense=chosen_expense, **filters),
+                  expense_bills=expense_bills, chosen=chosen, chosen_expense=chosen_expense,
+                  chosen_invoice=chosen_invoice, selected_diesels=selected_diesels,
+                  selected_diesel_total=selected_diesel_total,
+                  selected_invoices=selected_invoices, selected_invoice_total=selected_invoice_total,
+                  selected_expenses=selected_expenses, selected_expense_total=selected_expense_total, **filters),
     )
 
 

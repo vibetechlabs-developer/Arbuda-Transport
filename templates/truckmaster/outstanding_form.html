@@ -1,0 +1,21 @@
+{% extends 'masterpage.html' %}
+{% block title %}<title>ARBUDA | Add Outstanding</title>{% endblock %}
+{% block content %}
+<div class="container-xxl mt-3">
+  <h4 class="fw-bold py-3">Add {% if direction == 'receive' %}Money to Receive{% else %}Money to Pay{% endif %} Entry</h4>
+  <div class="card"><div class="card-body">
+    <form method="post" class="row g-3">{% csrf_token %}
+      <input type="hidden" name="direction" value="{{ direction }}">
+      <div class="col-md-4"><label class="form-label">Entry Type</label><div class="btn-group w-100"><a class="btn {% if direction == 'receive' %}btn-primary{% else %}btn-outline-primary{% endif %}" href="{% url 'tm-outstanding-form' %}?direction=receive">Money to Receive</a><a class="btn {% if direction == 'pay' %}btn-primary{% else %}btn-outline-primary{% endif %}" href="{% url 'tm-outstanding-form' %}?direction=pay">Money to Pay</a></div></div>
+      <div class="col-md-4"><label class="form-label">Party *</label><select name="party" class="form-select" required><option value="">Select party</option>{% for party in tm_parties %}<option value="{{ party.pk }}">{{ party.name }}</option>{% endfor %}</select></div>
+      <div class="col-md-4"><label class="form-label">Entry Date *</label><input type="date" name="entry_date" class="form-control" value="{{ today|date:'Y-m-d' }}" required></div>
+      <div class="col-md-8"><label class="form-label">Details *</label><input type="text" name="description" class="form-control" maxlength="255" placeholder="What is this amount for?" required></div>
+      <div class="col-md-4"><label class="form-label">Amount *</label><div class="input-group"><span class="input-group-text">₹</span><input type="number" name="amount" class="form-control" min="0.01" step="0.01" required></div></div>
+      <div class="col-md-6"><label class="form-label">Reference No.</label><input type="text" name="reference_no" class="form-control" placeholder="Invoice / bill / note number"></div>
+      <div class="col-md-6"><label class="form-label">Remarks</label><input type="text" name="remarks" class="form-control"></div>
+      <div class="col-12 d-flex gap-2"><button class="btn btn-primary">Save as Outstanding</button><a class="btn btn-outline-secondary" href="{% url 'tm-payment-list' %}">Cancel</a></div>
+    </form>
+    <p class="text-muted mt-3 mb-0">This only records an amount due. Mark it Received or Paid after the money actually clears.</p>
+  </div></div>
+</div>
+{% endblock %}

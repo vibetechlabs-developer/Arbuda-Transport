@@ -1,21 +1,23 @@
 <div class="card m-3">
   <div class="card-body">
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
-      <div><h5 class="mb-1">Outstanding truck expenses</h5><p class="text-muted mb-0">To add an outstanding expense, add it in Truck Expenses, select the expense party, and set Payment Mode to Credit. Balance = Total − Payments recorded.</p></div>
-      <div class="d-flex gap-2"><a class="btn btn-sm btn-outline-secondary" href="{% url 'tm-expense-form' %}">Add truck expense</a>{% if expense_page %}<a class="btn btn-sm btn-outline-primary" href="{% url 'tm-payment-form' %}{{ payment_query }}">Record payment</a>{% endif %}</div>
+      <div><h5 class="mb-1">Truck expenses — money to pay</h5><p class="mb-1">Still to pay to expense parties: <strong>₹{{ truck_expense_outstanding_total|floatformat:2 }}</strong></p><p class="text-muted mb-0">Select expenses for one party, then record the amount paid. Each expense balance updates separately.</p></div>
+      <a class="btn btn-sm btn-outline-secondary" href="{% url 'tm-expense-form' %}">Add truck expense</a>
     </div>
+    <form method="get" action="{% url 'tm-payment-form' %}"><input type="hidden" name="party_type" value="expense"><input type="hidden" name="bulk_type" value="expense">
     <div class="table-responsive"><table class="table table-sm align-middle">
-      <thead><tr><th>Date</th><th>Booking</th><th>Expense Party</th><th>Category</th><th>Bill</th><th>Total</th><th>Paid</th><th>Balance</th><th></th></tr></thead>
+      <thead><tr><th>Select</th><th>Date</th><th>Booking</th><th>Expense Party</th><th>Category</th><th>Bill</th><th>Total</th><th>Paid</th><th>Balance</th></tr></thead>
       <tbody>
         {% for item in expense_page %}
         <tr>
-          <td>{{ item.expense_date|date:"d-m-Y" }}</td><td>{{ item.booking.booking_no|default:"-" }}</td>
+          <td>{% if item.expense_party_id %}<input type="checkbox" class="form-check-input bulk-party-select" name="expense_ids" value="{{ item.pk }}" data-party="{{ item.expense_party_id }}" aria-label="Select expense {{ item.bill_number|default:item.pk }}">{% else %}—{% endif %}</td><td>{{ item.expense_date|date:"d-m-Y" }}</td><td>{{ item.booking.booking_no|default:"-" }}</td>
           <td>{{ item.expense_party.name|default:item.vendor_name|default:"-" }}</td><td>{{ item.category.name }}</td>
           <td>{{ item.bill_number|default:"-" }}</td><td>{{ item.amount }}</td><td>{{ item.paid_amount }}</td><td class="fw-semibold">{{ item.balance }}</td>
-          <td>{% if item.expense_party_id %}<a href="{% url 'tm-payment-form' %}{{ payment_query }}{% if payment_query %}&{% else %}?{% endif %}expense={{ item.pk }}">Pay</a>{% endif %}</td>
         </tr>
         {% empty %}<tr><td colspan="9" class="text-muted">No outstanding truck expenses.</td></tr>{% endfor %}
       </tbody>
     </table></div>
+    <div class="px-3 pb-3"><button class="btn btn-primary" type="submit" disabled>Pay selected expenses</button><span class="ms-2 text-muted">Select expenses for one party.</span></div></form>
+    <script>(()=>{const form=document.currentScript.previousElementSibling;const boxes=[...form.querySelectorAll('.bulk-party-select')];const button=form.querySelector('button[type="submit"]');function update(){const party=boxes.find(x=>x.checked)?.dataset.party;boxes.forEach(x=>{x.disabled=Boolean(party&&x.dataset.party!==party);});const count=boxes.filter(x=>x.checked).length;button.disabled=!count;button.textContent=count?`Pay ${count} selected expense${count===1?'':'s'}`:'Pay selected expenses';}boxes.forEach(x=>x.addEventListener('change',update));update();})();</script>
   </div>
 </div>
