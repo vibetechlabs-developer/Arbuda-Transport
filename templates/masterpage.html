@@ -292,6 +292,7 @@
               <li class="menu-item {% if '/truck-master/parties' in request.path %}active{% endif %}"><a href="/truck-master/parties" class="menu-link"><div class="ms-4">Party / Customer Management</div></a></li>
               <li class="menu-item {% if '/truck-master/invoices' in request.path %}active{% endif %}"><a href="/truck-master/invoices" class="menu-link"><div class="ms-4">Transport Invoices</div></a></li>
               <li class="menu-item {% if '/truck-master/payments' in request.path %}active{% endif %}"><a href="/truck-master/payments" class="menu-link"><div class="ms-4">Payment & Outstanding</div></a></li>
+              <li class="menu-item {% if '/truck-master/payment-history' in request.path %}active{% endif %}"><a href="{% url 'tm-payment-history' %}" class="menu-link"><div class="ms-4">Payment History</div></a></li>
               <li class="menu-item {% if '/truck-master/vouchers' in request.path %}active{% endif %}"><a href="/truck-master/vouchers" class="menu-link"><div class="ms-4">Voucher Management</div></a></li>
               <li class="menu-item {% if '/truck-master/reports' in request.path %}active{% endif %}"><a href="/truck-master/reports" class="menu-link"><div class="ms-4">Reports & Profit & Loss</div></a></li>
             </ul>

@@ -1,0 +1,18 @@
+<section class="border-bottom pb-3">
+  <div class="px-3 d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <div><h5 class="pt-2 mb-1">Customer invoices — money to receive</h5><p class="text-muted mb-1">Create a Transport Invoice for a customer. The unpaid balance appears below. When the customer pays, click Receive and enter the amount received.</p><p class="mb-2">Total customer balance due: <strong>₹{{ receivables_total|floatformat:2 }}</strong></p></div>
+    <a class="btn btn-sm btn-outline-primary mt-2" href="{% url 'tm-invoice-form' %}">Create customer invoice</a>
+  </div>
+  <form method="get" action="{% url 'tm-payment-form' %}"><input type="hidden" name="party_type" value="income">
+  <div class="table-responsive"><table class="table table-sm align-middle">
+    <thead><tr><th>Select</th><th>Invoice</th><th>Customer</th><th class="text-end">Invoice Total</th><th class="text-end">Received + Advance</th><th class="text-end">Balance Due</th></tr></thead>
+    <tbody>
+      {% for inv in receivables %}
+      <tr><td><input type="checkbox" class="form-check-input bulk-party-select" name="invoice_ids" value="{{ inv.pk }}" data-party="{{ inv.party_id }}" aria-label="Select invoice {{ inv.invoice_no }}"></td><td><strong>{{ inv.invoice_no }}</strong><div class="small text-muted">{{ inv.invoice_date|date:"d-m-Y" }}{% if inv.truck %} · {{ inv.truck.registration_no }}{% endif %}</div></td><td>{{ inv.party.name }}</td><td class="text-end">₹{{ inv.total_amount|floatformat:2 }}</td><td class="text-end">₹{{ inv.received_amount|add:inv.advance|floatformat:2 }}</td><td class="text-end fw-bold">₹{{ inv.balance|floatformat:2 }}</td></tr>
+      {% empty %}<tr><td colspan="6" class="text-muted">No unpaid customer invoices. New invoice balances will appear here.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="px-3 pb-3 d-flex align-items-center gap-3"><button class="btn btn-primary" type="submit" disabled>Receive selected invoices</button><span class="small text-muted">Select invoices for the same customer.</span></div></form>
+  <script>(()=>{const form=document.currentScript.previousElementSibling;const boxes=[...form.querySelectorAll('.bulk-party-select')];const button=form.querySelector('button[type="submit"]');function update(){const party=boxes.find(x=>x.checked)?.dataset.party;boxes.forEach(x=>{x.disabled=Boolean(party&&x.dataset.party!==party);});const count=boxes.filter(x=>x.checked).length;button.disabled=!count;button.textContent=count?`Receive ${count} selected invoice${count===1?'':'s'}`:'Receive selected invoices';}boxes.forEach(x=>x.addEventListener('change',update));update();})();</script>
+</section>

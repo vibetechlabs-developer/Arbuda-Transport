@@ -1,0 +1,77 @@
+{% extends 'masterpage.html' %}
+{% block title %}<title>ARBUDA | Payment &amp; Outstanding</title>{% endblock %}
+{% block content %}
+<div class="container-xxl mt-3">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3"><h4 class="fw-bold mb-0">Payment &amp; Outstanding</h4><div class="d-flex gap-2"><a class="btn btn-outline-primary" href="{% url 'tm-outstanding-form' %}?direction=receive">Add Money to Receive</a><a class="btn btn-primary" href="{% url 'tm-outstanding-form' %}?direction=pay">Add Money to Pay</a></div></div>
+  <div class="row g-3 mb-3"><div class="col-md-6"><div class="card"><div class="card-body"><div class="text-muted">Total Money to Receive</div><div class="fs-3 fw-bold">₹{{ receive_total|floatformat:2 }}</div></div></div></div><div class="col-md-6"><div class="card"><div class="card-body"><div class="text-muted">Total Money to Pay</div><div class="fs-3 fw-bold">₹{{ pay_total|floatformat:2 }}</div></div></div></div></div>
+  <div class="card"><div class="card-body p-0">
+    <ul class="nav nav-tabs px-3 pt-3" role="tablist">
+      <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#receive-tab" type="button">Money to Receive <span class="badge bg-label-primary">{{ receive_entries.paginator.count }}</span></button></li>
+      <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#pay-tab" type="button">Money to Pay <span class="badge bg-label-warning">{{ pay_entries.paginator.count }}</span></button></li>
+    </ul>
+    <div class="tab-content p-3">
+      <div class="tab-pane fade show active" id="receive-tab">
+        <form method="post" action="{% url 'tm-outstanding-clear' %}" class="outstanding-selection" data-direction="receive" data-pdf-url="{% url 'tm-outstanding-pdf' %}">{% csrf_token %}<input type="hidden" name="direction" value="receive">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2"><div><h5 class="mb-1">Amounts customers still owe</h5><div class="text-muted small">Select one or more entries. Mark them received only after money clears.</div></div><div><button class="btn btn-outline-secondary btn-sm" type="button" data-pdf="view" disabled>Preview PDF</button> <button class="btn btn-outline-secondary btn-sm" type="button" data-pdf="download" disabled>Download PDF</button></div></div>
+          <div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th><input type="checkbox" class="form-check-input select-all" aria-label="Select all receivables"></th><th>Date</th><th>Customer</th><th>Details</th><th>Reference</th><th class="text-end">Amount Due</th><th>Status</th></tr></thead><tbody>
+            {% for entry in receive_entries %}<tr><td><input class="form-check-input entry-select" type="checkbox" name="source_ids" value="{{ entry.pk }}" data-amount="{{ entry.amount }}"></td><td>{{ entry.entry_date|date:"d-m-Y" }}</td><td>{{ entry.party.name }}</td><td>{{ entry.description }}</td><td>{{ entry.reference_no|default:"-" }}</td><td class="text-end fw-semibold">₹{{ entry.amount|floatformat:2 }}</td><td><span class="badge bg-label-warning">Outstanding</span></td></tr>
+            {% empty %}<tr><td colspan="7" class="text-center text-muted py-4">No money to receive. Use “Add Money to Receive” to record an amount due.</td></tr>{% endfor %}
+          </tbody></table></div>
+          {% if receive_entries.has_other_pages %}<div class="d-flex gap-3 py-2">{% if receive_entries.has_previous %}<a href="?receive_page={{ receive_entries.previous_page_number }}#receive-tab">Previous</a>{% endif %}<span>Page {{ receive_entries.number }} of {{ receive_entries.paginator.num_pages }}</span>{% if receive_entries.has_next %}<a href="?receive_page={{ receive_entries.next_page_number }}#receive-tab">Next</a>{% endif %}</div>{% endif %}
+          <div class="border-top pt-3 d-flex flex-wrap justify-content-between align-items-end gap-3"><div><div class="text-muted small">Selected total</div><div class="fs-5 fw-bold">₹<span class="selected-total">0.00</span></div></div><div class="d-flex flex-wrap align-items-end gap-2"><div><label class="form-label small mb-1">Cleared date</label><input class="form-control form-control-sm" type="date" name="cleared_date" value="{{ today|date:'Y-m-d' }}"></div><div><label class="form-label small mb-1">Received by</label><select class="form-select form-select-sm" name="payment_mode"><option value="cash">Cash</option><option value="bank">Bank</option><option value="upi">UPI</option><option value="cheque">Cheque</option></select></div><button class="btn btn-success" type="submit" disabled>Mark Selected Received</button></div></div>
+        </form>
+      </div>
+      <div class="tab-pane fade" id="pay-tab">
+        <form method="post" action="{% url 'tm-outstanding-clear' %}" class="outstanding-selection" data-direction="pay" data-pdf-url="{% url 'tm-outstanding-pdf' %}">{% csrf_token %}<input type="hidden" name="direction" value="pay">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2"><div><h5 class="mb-1">Amounts we still have to pay</h5><div class="text-muted small">Select one or more entries. Mark them paid only after payment clears.</div></div><div><button class="btn btn-outline-secondary btn-sm" type="button" data-pdf="view" disabled>Preview PDF</button> <button class="btn btn-outline-secondary btn-sm" type="button" data-pdf="download" disabled>Download PDF</button></div></div>
+          <div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th><input type="checkbox" class="form-check-input select-all" aria-label="Select all payables"></th><th>Date</th><th>Vendor / Party</th><th>Details</th><th>Reference</th><th class="text-end">Amount Due</th><th>Status</th></tr></thead><tbody>
+            {% for entry in pay_entries %}<tr><td>{% if entry.edit_url %}<a href="{{ entry.edit_url }}" class="small">Assign party</a>{% else %}<input class="form-check-input entry-select" type="checkbox" name="source_ids" value="{{ entry.pk }}" data-amount="{{ entry.amount }}">{% endif %}</td><td>{{ entry.entry_date|date:"d-m-Y" }}</td><td>{{ entry.party.name }}</td><td>{{ entry.description }}</td><td>{{ entry.reference_no|default:"-" }}</td><td class="text-end fw-semibold">₹{{ entry.amount|floatformat:2 }}</td><td><span class="badge bg-label-warning">Outstanding</span></td></tr>
+            {% empty %}<tr><td colspan="7" class="text-center text-muted py-4">No money to pay. Use “Add Money to Pay” to record an amount due.</td></tr>{% endfor %}
+          </tbody></table></div>
+          {% if pay_entries.has_other_pages %}<div class="d-flex gap-3 py-2">{% if pay_entries.has_previous %}<a href="?pay_page={{ pay_entries.previous_page_number }}#pay-tab">Previous</a>{% endif %}<span>Page {{ pay_entries.number }} of {{ pay_entries.paginator.num_pages }}</span>{% if pay_entries.has_next %}<a href="?pay_page={{ pay_entries.next_page_number }}#pay-tab">Next</a>{% endif %}</div>{% endif %}
+          <div class="border-top pt-3 d-flex flex-wrap justify-content-between align-items-end gap-3"><div><div class="text-muted small">Selected total</div><div class="fs-5 fw-bold">₹<span class="selected-total">0.00</span></div></div><div class="d-flex flex-wrap align-items-end gap-2"><div><label class="form-label small mb-1">Cleared date</label><input class="form-control form-control-sm" type="date" name="cleared_date" value="{{ today|date:'Y-m-d' }}"></div><div><label class="form-label small mb-1">Paid by</label><select class="form-select form-select-sm" name="payment_mode"><option value="cash">Cash</option><option value="bank">Bank</option><option value="upi">UPI</option><option value="cheque">Cheque</option></select></div><button class="btn btn-success" type="submit" disabled>Mark Selected Paid</button></div></div>
+        </form>
+      </div>
+
+    </div>
+  </div></div>
+</div>
+<script>
+(() => {
+  const tabTarget = location.hash;
+  if (tabTarget === '#pay-tab') {
+    const tab = document.querySelector(`[data-bs-target="${tabTarget}"]`);
+    if (tab && window.bootstrap?.Tab) bootstrap.Tab.getOrCreateInstance(tab).show();
+  }
+  document.querySelectorAll('.outstanding-selection').forEach(form => {
+    const boxes = [...form.querySelectorAll('.entry-select')];
+    const total = form.querySelector('.selected-total');
+    const submit = form.querySelector('button[type="submit"]');
+    const pdfButtons = form.querySelectorAll('[data-pdf]');
+    function update() {
+      const checked = boxes.filter(box => box.checked);
+      const sum = checked.reduce((value, box) => value + Number(box.dataset.amount || 0), 0);
+      total.textContent = sum.toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+      if (submit) submit.disabled = checked.length === 0;
+      pdfButtons.forEach(button => button.disabled = checked.length === 0);
+      const selectAll = form.querySelector('.select-all');
+      if (selectAll) selectAll.checked = boxes.length > 0 && checked.length === boxes.length;
+    }
+    form.querySelector('.select-all')?.addEventListener('change', event => {
+      boxes.forEach(box => box.checked = event.target.checked);
+      update();
+    });
+    boxes.forEach(box => box.addEventListener('change', update));
+    pdfButtons.forEach(button => button.addEventListener('click', () => {
+      const ids = boxes.filter(box => box.checked).map(box => box.value);
+      const params = new URLSearchParams();
+      ids.forEach(id => params.append('ids', id));
+      if (form.dataset.direction) params.set('direction', form.dataset.direction);
+      if (button.dataset.pdf === 'view') params.set('view', '1');
+      window.open(`${form.dataset.pdfUrl}?${params.toString()}`, '_blank');
+    }));
+    update();
+  });
+})();
+</script>
+{% endblock %}

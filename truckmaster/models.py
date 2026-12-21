@@ -741,6 +741,28 @@ class InvoiceTrip(models.Model):
         unique_together = (("invoice", "trip"),)
 
 
+class PartyOutstanding(SoftDeleteMixin, AuditMixin):
+    DIRECTIONS = (("receive", "Money to Receive"), ("pay", "Money to Pay"))
+    STATUSES = (("open", "Outstanding"), ("paid", "Paid"))
+
+    company_id = models.ForeignKey(Company_user, on_delete=models.CASCADE)
+    party = models.ForeignKey(Party, on_delete=models.PROTECT, related_name="outstanding_entries")
+    direction = models.CharField(max_length=10, choices=DIRECTIONS)
+    entry_date = models.DateField()
+    description = models.CharField(max_length=255)
+    reference_no = models.CharField(max_length=80, blank=True, null=True)
+    amount = money()
+    status = models.CharField(max_length=10, choices=STATUSES, default="open")
+    cleared_date = models.DateField(blank=True, null=True)
+    payment_mode = models.CharField(max_length=20, choices=Booking.PAYMENT_MODES, blank=True, null=True)
+    remarks = models.TextField(blank=True, null=True)
+
+    objects = CompanyScopedQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-entry_date", "-id"]
+
+
 class PaymentEntry(SoftDeleteMixin, AuditMixin):
     PAYMENT_MODES = Booking.PAYMENT_MODES
 
@@ -752,6 +774,9 @@ class PaymentEntry(SoftDeleteMixin, AuditMixin):
     )
     expense = models.ForeignKey(
         ExpenseEntry, on_delete=models.PROTECT, null=True, blank=True, related_name="payments",
+    )
+    outstanding_entry = models.ForeignKey(
+        PartyOutstanding, on_delete=models.PROTECT, null=True, blank=True, related_name="payments",
     )
     invoice = models.ForeignKey(TransportInvoice, on_delete=models.SET_NULL, blank=True, null=True)
     booking = models.ForeignKey(Booking, on_delete=models.SET_NULL, blank=True, null=True)

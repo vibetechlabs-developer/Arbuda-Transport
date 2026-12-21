@@ -1,0 +1,54 @@
+{% extends 'masterpage.html' %}
+{% block title %}<title>ARBUDA | Payment History</title>{% endblock %}
+{% block content %}
+<div class="container-xxl mt-3">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div><h4 class="fw-bold mb-1">Payment History</h4><div class="text-muted">Received payments and completed payments to parties.</div></div>
+    <a class="btn btn-outline-primary" href="{% url 'tm-payment-list' %}">Payment &amp; Outstanding</a>
+  </div>
+  <div class="row g-3 mb-3">
+    <div class="col-md-6"><div class="card"><div class="card-body"><div class="text-muted">Total received</div><div class="fs-3 fw-bold text-success">₹{{ received_total|floatformat:2 }}</div></div></div></div>
+    <div class="col-md-6"><div class="card"><div class="card-body"><div class="text-muted">Total paid</div><div class="fs-3 fw-bold">₹{{ paid_total|floatformat:2 }}</div></div></div></div>
+  </div>
+  <div class="card"><div class="card-body">
+    <form method="get" class="row g-3 align-items-end mb-4">
+      <div class="col-md-3"><label class="form-label" for="party">Party / Company name</label><input id="party" name="party" class="form-control" list="history-parties" value="{{ party }}" placeholder="Search party"><datalist id="history-parties">{% for name in parties %}<option value="{{ name }}">{% endfor %}</datalist></div>
+      <div class="col-md-3"><label class="form-label" for="category">Category</label><select id="category" name="category" class="form-select"><option value="">All categories</option>{% for key, label in categories %}<option value="{{ key }}" {% if category == key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+      <div class="col-md-2"><label class="form-label" for="direction">Type</label><select id="direction" name="direction" class="form-select"><option value="">All types</option><option value="receive" {% if direction == 'receive' %}selected{% endif %}>Received</option><option value="pay" {% if direction == 'pay' %}selected{% endif %}>Paid</option></select></div>
+      <div class="col-md-2"><label class="form-label" for="start">From</label><input type="date" id="start" name="start" value="{{ start }}" class="form-control"></div>
+      <div class="col-md-2"><label class="form-label" for="end">To</label><input type="date" id="end" name="end" value="{{ end }}" class="form-control"></div>
+      <div class="col-12 d-flex gap-2"><button class="btn btn-primary" type="submit">Apply filters</button><a class="btn btn-outline-secondary" href="{% url 'tm-payment-history' %}">Reset</a></div>
+    </form>
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2"><h5 class="mb-0">Cleared entries</h5><div><button type="button" class="btn btn-outline-secondary btn-sm" data-history-pdf="view" disabled>Preview PDF</button> <button type="button" class="btn btn-outline-secondary btn-sm" data-history-pdf="download" disabled>Download PDF</button></div></div>
+    <div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th><input type="checkbox" class="form-check-input" id="history-all" aria-label="Select all on this page"></th><th>Date</th><th>Type</th><th>Party</th><th>Category</th><th>Details</th><th>Reference</th><th class="text-end">Amount</th><th>Mode</th></tr></thead><tbody>
+      {% for row in rows %}<tr><td><input type="checkbox" class="form-check-input history-entry" value="{{ row.pk }}" data-amount="{{ row.amount }}" aria-label="Select entry"></td><td>{{ row.cleared_date|date:'d-m-Y' }}</td><td>{% if row.direction == 'receive' %}<span class="badge bg-label-success">Received</span>{% else %}<span class="badge bg-label-warning">Paid</span>{% endif %}</td><td>{{ row.party }}</td><td>{{ row.category }}</td><td>{{ row.details }}</td><td>{{ row.reference }}</td><td class="text-end fw-semibold">₹{{ row.amount|floatformat:2 }}</td><td>{{ row.mode }}</td></tr>
+      {% empty %}<tr><td colspan="9" class="text-center text-muted py-4">No cleared entries match these filters.</td></tr>{% endfor %}
+    </tbody></table></div>
+    <div class="text-muted small">Selected total <strong class="text-body" id="history-total">₹0.00</strong></div>
+    {% if rows.has_other_pages %}<div class="d-flex gap-3 mt-3 align-items-center">{% if rows.has_previous %}<a href="?{% if query %}{{ query }}&amp;{% endif %}page={{ rows.previous_page_number }}">Previous</a>{% endif %}<span>Page {{ rows.number }} of {{ rows.paginator.num_pages }}</span>{% if rows.has_next %}<a href="?{% if query %}{{ query }}&amp;{% endif %}page={{ rows.next_page_number }}">Next</a>{% endif %}</div>{% endif %}
+  </div></div>
+</div>
+<script>
+(() => {
+  const boxes = [...document.querySelectorAll('.history-entry')];
+  const all = document.getElementById('history-all');
+  const buttons = [...document.querySelectorAll('[data-history-pdf]')];
+  const update = () => {
+    const selected = boxes.filter(b => b.checked);
+    document.getElementById('history-total').textContent = '₹' + selected.reduce((n,b) => n + Number(b.dataset.amount), 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
+    all.checked = boxes.length > 0 && selected.length === boxes.length;
+    all.indeterminate = selected.length > 0 && selected.length < boxes.length;
+    buttons.forEach(b => b.disabled = !selected.length);
+  };
+  all.addEventListener('change', () => { boxes.forEach(b => b.checked = all.checked); update(); });
+  boxes.forEach(b => b.addEventListener('change', update));
+  buttons.forEach(b => b.addEventListener('click', () => {
+    const params = new URLSearchParams();
+    boxes.filter(x => x.checked).forEach(x => params.append('ids', x.value));
+    if (b.dataset.historyPdf === 'view') params.set('view','1');
+    window.open("{% url 'tm-payment-history-pdf' %}?" + params.toString(), '_blank');
+  }));
+  update();
+})();
+</script>
+{% endblock %}

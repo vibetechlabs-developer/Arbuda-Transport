@@ -9,6 +9,13 @@
     <div class="text-danger mb-2">{{ row.non_field_errors }}</div>
   {% endif %}
   <div class="row g-3">
+    {% if not row.for_booking %}
+    <div class="col-sm-4">
+      <label class="form-label" for="{{ row.truck.id_for_label }}">Truck No</label>
+      {{ row.truck }}
+      <div class="text-danger small">{{ row.truck.errors }}</div>
+    </div>
+    {% endif %}
     <div class="col-sm-4">
       <label class="form-label" for="{{ row.expense_date.id_for_label }}">Date{% if row.expense_date.field.required %} *{% endif %}</label>
       {{ row.expense_date }}
