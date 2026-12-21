@@ -59,6 +59,7 @@ urlpatterns = [
     path("truck-master/invoices/<int:pk>", views.invoice_detail, name="tm-invoice-detail"),
     path("truck-master/invoices/<int:pk>/edit", views.invoice_form, name="tm-invoice-edit"),
     path("truck-master/payments", views.payment_list, name="tm-payment-list"),
+    path("truck-master/payments/register", views.payment_register, name="tm-payment-register"),
     path("truck-master/payment-history", views.payment_history, name="tm-payment-history"),
     path("truck-master/payment-history/pdf", views.payment_history_pdf, name="tm-payment-history-pdf"),
     path("truck-master/payments/new", views.payment_form, name="tm-payment-form"),

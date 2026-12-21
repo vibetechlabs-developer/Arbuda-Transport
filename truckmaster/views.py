@@ -1794,6 +1794,12 @@ def invoice_detail(request, pk):
     return render(request, "truckmaster/paper_invoice.html", shell)
 
 
+def _invoice_open_balance(invoice):
+    if invoice.status in ("paid", "cancelled"):
+        return ZERO
+    return max(d2(invoice.total_amount) - d2(invoice.advance) - d2(invoice.received_amount), ZERO)
+
+
 def _outstanding_rows(company_id):
     """Present open balances from their original records without copying them."""
     receive, pay = [], []
@@ -1806,9 +1812,9 @@ def _outstanding_rows(company_id):
     for entry in PartyOutstanding.objects.for_company(company_id).filter(status="open").select_related("party"):
         append(receive if entry.direction == "receive" else pay, f"manual:{entry.pk}", entry.entry_date,
                entry.party, entry.description, entry.reference_no, entry.amount)
-    for invoice in TransportInvoice.objects.for_company(company_id).filter(status__in=["unpaid", "partial"], balance__gt=0).select_related("party"):
+    for invoice in TransportInvoice.objects.for_company(company_id).filter(status__in=["unpaid", "partial"]).select_related("party"):
         append(receive, f"invoice:{invoice.pk}", invoice.invoice_date, invoice.party,
-               "Transport invoice", invoice.invoice_no, invoice.balance)
+               "Transport invoice", invoice.invoice_no, _invoice_open_balance(invoice))
     for bill in _diesel_bills(company_id).filter(balance__gt=0):
         append(pay, f"diesel:{bill.pk}", bill.entry_date, bill.pump_party or SimpleNamespace(name=bill.pump_name or "Unassigned pump"),
                "Diesel bill", bill.bill_number, bill.balance,
@@ -1943,6 +1949,56 @@ def payment_history_pdf(request):
 
 
 @session_required
+def payment_register(request):
+    company_id = _company(request)
+    rows = []
+
+    def add(day, direction, party, source, reference, amount, balance, status):
+        rows.append(SimpleNamespace(
+            day=day, direction=direction, party=party or "Unassigned party",
+            source=source, reference=reference or "-", amount=amount,
+            balance=balance, status=status,
+        ))
+
+    for entry in PartyOutstanding.objects.for_company(company_id).select_related("party"):
+        add(entry.entry_date, entry.direction, entry.party.name, "Manual entry",
+            entry.reference_no, entry.amount, entry.amount if entry.status == "open" else ZERO,
+            "Outstanding" if entry.status == "open" else "Paid / received")
+    for invoice in TransportInvoice.objects.for_company(company_id).select_related("party"):
+        add(invoice.invoice_date, "receive", invoice.party.name, "Transport invoice",
+            invoice.invoice_no, invoice.total_amount, _invoice_open_balance(invoice), invoice.get_status_display())
+    for bill in _diesel_bills(company_id):
+        add(bill.entry_date, "pay", bill.pump_party.name if bill.pump_party else bill.pump_name,
+            "Diesel", bill.bill_number, bill.total_amount, max(bill.balance, ZERO),
+            "Paid" if bill.balance <= 0 else "Partial" if bill.paid_amount > 0 else "Outstanding")
+    for bill in _expense_bills(company_id):
+        add(bill.expense_date, "pay", bill.expense_party.name if bill.expense_party else bill.vendor_name,
+            bill.category.name, bill.bill_number, bill.amount, max(bill.balance, ZERO),
+            "Paid" if bill.balance <= 0 else "Partial" if bill.paid_amount > 0 else "Outstanding")
+    for income in IncomeEntry.objects.for_company(company_id).select_related("party", "trip"):
+        add(income.entry_date, "receive", income.party.name if income.party else None,
+            "Income ledger", income.invoice_ref or (income.trip.trip_no if income.trip else None),
+            income.amount, max(income.pending_amount, ZERO),
+            "Received" if income.pending_amount <= 0 else "Partial" if income.received_amount > 0 else "Outstanding")
+
+    rows.sort(key=lambda row: row.day, reverse=True)
+    sources = sorted({row.source for row in rows})
+    party = request.GET.get("party", "").strip()
+    source = request.GET.get("source", "")
+    direction = request.GET.get("direction", "")
+    rows = [row for row in rows if
+            (not party or party.casefold() in row.party.casefold()) and
+            (not source or row.source == source) and
+            (direction not in ("receive", "pay") or row.direction == direction)]
+    params = request.GET.copy()
+    params.pop("page", None)
+    return render(request, "truckmaster/payment_register.html", _base_ctx(
+        request, rows=Paginator(rows, 25).get_page(request.GET.get("page")),
+        sources=sources, party=party, source=source, direction=direction, query=params.urlencode(),
+    ))
+
+
+@session_required
 def payment_list(request):
     company_id = _company(request)
     received, payable = _outstanding_rows(company_id)
@@ -2040,11 +2096,11 @@ def outstanding_clear(request):
             for kind, pk in sources:
                 if kind == "invoice" and direction == "receive":
                     entry = TransportInvoice.objects.for_company(company_id).select_for_update().filter(
-                        pk=pk, status__in=["unpaid", "partial"], balance__gt=0,
+                        pk=pk, status__in=["unpaid", "partial"],
                     ).first()
                     if not entry:
                         raise ValueError("An invoice is no longer outstanding. Refresh and select again.")
-                    party, amount, link = entry.party, entry.balance, {"invoice": entry}
+                    party, amount, link = entry.party, _invoice_open_balance(entry), {"invoice": entry}
                 elif kind == "diesel" and direction == "pay":
                     bill = DieselEntry.objects.for_company(company_id).select_for_update().filter(pk=pk).first()
                     if not bill or not bill.pump_party_id:
