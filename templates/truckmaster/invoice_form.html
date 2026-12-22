@@ -32,7 +32,7 @@
         <label class="form-label" for="trips">Trips on this invoice</label>
         <select class="form-select" id="trips" name="trips" multiple {% if not trips %}disabled{% endif %} placeholder="Select one or more trips...">
           {% for t in trips %}
-            <option value="{{ t.id }}" {% if t.id in selected_trip_ids %}selected{% endif %}>{{ t.trip_no }} | {{ t.truck.registration_no }} | {{ t.start_location }} &rarr; {{ t.destination }}</option>
+            <option value="{{ t.id }}" {% if t.id in selected_trip_ids %}selected{% endif %}>{{ t.booking.invoice_number|default:t.trip_no }} | {{ t.truck.registration_no }} | {{ t.start_location }} &rarr; {{ t.destination }}</option>
           {% endfor %}
         </select>
         <div class="form-text" id="trip-help" role="status">Select a customer to see their trips.</div>
@@ -226,7 +226,7 @@
         }
         return td;
       }
-      cell(t.trip_no, t.trip_date);
+      cell(t.challan_no || t.trip_no, t.trip_date);
       cell(t.truck_reg);
       cell([t.from_location, t.destination].filter(Boolean).join(' → '), [t.taluka, t.district].filter(Boolean).join(', '));
       cell(t.material);

@@ -37,6 +37,7 @@ urlpatterns = [
     path("truck-master/expenses", views.expense_list, name="tm-expense-list"),
     path("truck-master/expenses/new", views.expense_form, name="tm-expense-form"),
     path("truck-master/expenses/<int:pk>/edit", views.expense_form, name="tm-expense-edit"),
+    path("truck-master/expenses/<int:pk>/delete", views.expense_delete, name="tm-expense-delete"),
     path("truck-master/toll", views.toll_list, name="tm-toll-list"),
     path("truck-master/toll/new", views.toll_form, name="tm-toll-form"),
     path("truck-master/toll/<int:pk>/edit", views.toll_form, name="tm-toll-edit"),

@@ -190,11 +190,18 @@ class TruckMasterModelTests(TestCase):
         url = reverse("tm-booking-form")
         response = self.client.get(url)
         self.assertContains(response, 'name="invoice_number"')
+        self.assertContains(response, 'Challan No')
+        self.assertNotContains(response, 'name="contact_number"')
+        self.assertNotContains(response, 'name="weight_unit"')
+        self.assertNotContains(response, 'name="km"')
+        body = response.content.decode()
+        self.assertLess(body.index('name="taluka"'), body.index('name="district"'))
         self.assertContains(response, 'Search category...')
         self.assertContains(response, 'TomSelect')
         self.assertContains(response, 'name="taluka"')
         self.assertNotContains(response, 'name="loading_point"')
         self.assertNotContains(response, 'name="expenses-__prefix__-truck"')
+        self.assertNotContains(response, 'name="expenses-__prefix__-expense_party"')
         self.assertNotContains(response, 'name="expenses-__prefix__-driver"')
         self.assertNotContains(response, 'name="expenses-__prefix__-trip"')
         self.assertNotContains(response, "More details")
@@ -205,7 +212,7 @@ class TruckMasterModelTests(TestCase):
         data.update({
             "expenses-TOTAL_FORMS": "2", "expenses-INITIAL_FORMS": "0",
             "expenses-0-category": category.pk, "expenses-0-amount": "120.50",
-            "expenses-0-payment_mode": "cash", "expenses-0-expense_party": vendor.pk,
+            "expenses-0-payment_mode": "cash",
             "expenses-1-category": other.pk, "expenses-1-amount": "80",
             "expenses-1-payment_mode": "cash",
         })
@@ -218,15 +225,20 @@ class TruckMasterModelTests(TestCase):
         self.assertEqual(booking.trips.filter(is_deleted=False).count(), 1)
         auto_trip = booking.trips.get()
         self.assertEqual(booking.expenses.filter(truck=truck, trip=auto_trip).count(), 2)
-        self.assertEqual(booking.expenses.get(category=category).expense_party, vendor)
         self.assertEqual(booking.expenses.get(category__name="Weighbridge").amount, Decimal("80"))
         detail_resp = self.client.get(reverse("tm-booking-detail", args=[booking.pk]))
         self.assertContains(detail_resp, "120.50")
         self.assertContains(detail_resp, "BK-INV-01")
+        self.assertContains(detail_resp, "Delete")
+        self.assertContains(detail_resp, "Challan No:")
+        self.assertNotContains(detail_resp, "Invoice No:")
+        self.assertNotContains(detail_resp, "Contact:")
         booking.refresh_from_db()
         self.assertEqual(booking.status, "confirmed")
         booking_list_resp = self.client.get(reverse("tm-booking-list"))
         self.assertContains(booking_list_resp, "BK-INV-01")
+        self.assertContains(booking_list_resp, "<th>Challan No</th>")
+        self.assertNotContains(booking_list_resp, "<th>Booking No</th>")
         self.assertContains(booking_list_resp, "<th>Status</th>")
         self.assertContains(booking_list_resp, "All Status")
         self.assertContains(booking_list_resp, "Confirmed")

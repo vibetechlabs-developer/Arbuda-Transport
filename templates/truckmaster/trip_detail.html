@@ -3,11 +3,13 @@
 {% block title %}<title>ARBUDA | {{ obj.trip_no }}</title>{% endblock %}
 {% block content %}
 <div class="container-xxl mt-3">
-  <div class="d-flex justify-content-between mb-3">
-    <h4>Challan No. {{ obj.trip_no }} <span class="badge bg-label-primary">{{ obj.get_status_display }}</span></h4>
-    <div class="d-flex gap-2">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <h4 class="mb-0">Challan No. {{ obj.booking.invoice_number|default:obj.trip_no }} <span class="badge bg-label-primary">{{ obj.get_status_display }}</span></h4>
+    <div class="d-flex gap-2 flex-wrap">
+      <a class="btn btn-outline-secondary" href="{% url 'tm-trip-list' %}">Back</a>
       <a class="btn btn-outline-primary" href="{% url 'tm-trip-edit' obj.id %}">Edit</a>
       <a class="btn btn-outline-primary" href="{% url 'tm-voucher-form' %}?trip={{ obj.id }}">Voucher</a>
+      <a class="btn btn-primary" href="{% url 'tm-invoice-form' %}">Create Invoice</a>
     </div>
   </div>
   <div class="card mb-3"><div class="card-body row">
@@ -15,7 +17,7 @@
       <p>Date: {{ obj.trip_date|date:'d-m-Y' }}</p>
       <p>Truck: {{ obj.truck.registration_no }}</p>
       <p>Driver: {{ obj.driver.name|default:'-' }}</p>
-      <p>Booking: {% if obj.booking %}<a href="{% url 'tm-booking-detail' obj.booking.id %}">{{ obj.booking.booking_no }}</a>{% else %}-{% endif %}</p>
+      <p>Booking: {% if obj.booking %}<a href="{% url 'tm-booking-detail' obj.booking.id %}">{{ obj.booking.invoice_number|default:"View Booking" }}</a>{% else %}-{% endif %}</p>
     </div>
     <div class="col-md-4">
       <p>{{ obj.start_location }} → {{ obj.destination }}</p>
@@ -31,16 +33,8 @@
       <p><strong>Trip profit: {{ profit }}</strong></p>
     </div>
   </div></div>
-  <div class="card mb-3"><div class="card-body">
-    <form method="post" action="{% url 'tm-trip-action' obj.id %}" class="d-flex gap-2 flex-wrap">{% csrf_token %}
-      <button class="btn btn-outline-primary" name="action" value="loading">Mark Loading</button>
-      <button class="btn btn-outline-primary" name="action" value="transit">Mark In Transit</button>
-      <button class="btn btn-outline-primary" name="action" value="deliver">Mark Delivered</button>
-      <button class="btn btn-primary" name="action" value="complete">Complete Trip</button>
-    </form>
-  </div></div>
   <div class="row g-3">
-    <div class="col-md-6"><div class="card"><div class="card-body">
+    <div class="col-12"><div class="card"><div class="card-body">
       <h5>Expense breakdown</h5>
       <table class="table table-sm">
         <tr><td>Diesel</td><td>{{ breakdown.diesel }}</td></tr>
@@ -53,21 +47,6 @@
         <tr><td>Repair</td><td>{{ breakdown.repair }}</td></tr>
         <tr><td>Other</td><td>{{ breakdown.other }}</td></tr>
       </table>
-    </div></div></div>
-    <div class="col-md-6"><div class="card"><div class="card-body">
-      <h5>Add route leg</h5>
-      <form method="post" action="{% url 'tm-trip-leg' obj.id %}" class="row">{% csrf_token %}
-        <div class="col-6 mb-2"><input class="form-control" name="from_location" placeholder="From" required></div>
-        <div class="col-6 mb-2"><input class="form-control" name="to_location" placeholder="To" required></div>
-        <div class="col-6 mb-2"><input class="form-control" name="loading_point" placeholder="Loading point"></div>
-        <div class="col-6 mb-2"><input class="form-control" name="unloading_point" placeholder="Unloading point"></div>
-        <div class="col-4 mb-2"><input class="form-control" type="number" name="distance_km" placeholder="KM"></div>
-        <div class="col-4 mb-2"><input class="form-control" type="number" step="0.001" name="weight" placeholder="Weight"></div>
-        <div class="col-4 mb-2"><input class="form-control" type="number" step="0.01" name="freight" placeholder="Freight"></div>
-        <div class="col-12"><button class="btn btn-primary btn-sm">Add Leg</button></div>
-      </form>
-      <hr>
-      {% for leg in legs %}<div>{{ leg.sequence }}. {{ leg.from_location }} → {{ leg.to_location }} ({{ leg.distance_km }} km)</div>{% empty %}<p class="text-muted">No extra legs.</p>{% endfor %}
     </div></div></div>
   </div>
 </div>

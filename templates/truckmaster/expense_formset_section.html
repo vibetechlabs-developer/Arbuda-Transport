@@ -44,8 +44,19 @@
   const otherId = rows.dataset.other || '';
   const totalLabel = rows.dataset.totalLabel || 'Total: ';
   const parentForm = rows.dataset.formId ? document.getElementById(rows.dataset.formId) : rows.closest('form');
+  const bookingDate = parentForm?.querySelector('[name="booking_date"]');
   const currency = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'});
   const selected = () => Array.from(picker.querySelectorAll('input:checked'));
+
+  function syncRowDate(row, force = false) {
+    if (!bookingDate || !bookingDate.value) return;
+    const dateInput = row.querySelector('[name$="-expense_date"]');
+    if (!dateInput) return;
+    if (force || !dateInput.value || dateInput.dataset.autofilled === '1') {
+      dateInput.value = bookingDate.value;
+      dateInput.dataset.autofilled = '1';
+    }
+  }
 
   function updateTotal() {
     let paise = 0;
@@ -107,6 +118,7 @@
     const catSelect = row.querySelector('[name$="-category"]');
     if (catSelect) catSelect.value = category;
     rows.append(row);
+    syncRowDate(row, true);
     initCategorySearch(row);
     updateRow(row);
     count.value = rows.children.length;
@@ -146,7 +158,17 @@
       }
     });
   }
-  rows.addEventListener('input', updateTotal);
+  rows.addEventListener('input', event => {
+    if (event.target.matches('[name$="-expense_date"]')) {
+      event.target.dataset.autofilled = '0';
+    }
+    updateTotal();
+  });
+  if (bookingDate) {
+    bookingDate.addEventListener('change', () => {
+      Array.from(rows.children).forEach(row => syncRowDate(row));
+    });
+  }
   rows.addEventListener('change', event => {
     if (event.target.matches('[name$="-category"]')) {
       updateRow(event.target.closest('[data-expense-row]'));
@@ -162,6 +184,7 @@
     updateTotal();
   });
   Array.from(rows.children).forEach(row => {
+    syncRowDate(row);
     initCategorySearch(row);
     updateRow(row);
   });

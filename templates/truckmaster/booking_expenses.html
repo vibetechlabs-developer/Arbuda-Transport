@@ -4,13 +4,12 @@
   <p class="text-muted">Cash, bank, UPI and cheque expenses are marked paid. Credit expenses stay outstanding until a payment is recorded.</p>
   <div class="table-responsive mb-3">
     <table class="table">
-      <thead><tr><th>Date</th><th>Category</th><th>Expense Party</th><th>Payment Mode</th><th>Total</th><th>Paid</th><th>Outstanding</th><th>Status</th><th></th></tr></thead>
+      <thead><tr><th>Date</th><th>Category</th><th>Payment Mode</th><th>Total</th><th>Paid</th><th>Outstanding</th><th>Status</th><th></th></tr></thead>
       <tbody>
         {% for item in booking_expenses %}
           <tr>
             <td>{{ item.expense_date|date:"d-m-Y" }}</td>
             <td>{{ item.category }}</td>
-            <td>{{ item.expense_party.name|default:item.vendor_name|default:"-" }}</td>
             <td>{{ item.get_payment_mode_display }}</td>
             <td>{{ item.amount }}</td>
             <td>{{ item.paid_amount }}</td>
@@ -18,12 +17,30 @@
             <td>{% if item.balance > 0 %}<span class="badge bg-label-warning">Outstanding</span>{% else %}<span class="badge bg-label-success">Paid</span>{% endif %}</td>
             <td class="text-nowrap">
               {% if item.balance > 0 and item.expense_party_id %}<a href="{% url 'tm-payment-form' %}?expense={{ item.pk }}">Record payment</a> · {% endif %}
-              <a href="{% url 'tm-expense-edit' item.pk %}">Edit</a>
+              <a href="{% url 'tm-expense-edit' item.pk %}">Edit</a> ·
+              <button type="button" class="btn btn-sm btn-link text-danger p-0 align-baseline" data-delete-expense="{% url 'tm-expense-delete' item.pk %}" data-next="{{ request.path }}">Delete</button>
             </td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  <script>
+  if (!window._tmExpDelBound) {
+    window._tmExpDelBound = true;
+    document.addEventListener('click', function(e) {
+      const btn = e.target.closest('[data-delete-expense]');
+      if (!btn || !confirm('Delete this expense?')) return;
+      const f = document.createElement('form');
+      f.method = 'post';
+      f.action = btn.dataset.deleteExpense;
+      const add = (n, v) => { const i = document.createElement('input'); i.type = 'hidden'; i.name = n; i.value = v; f.appendChild(i); };
+      add('csrfmiddlewaretoken', '{{ csrf_token }}');
+      add('next', btn.dataset.next || '');
+      document.body.appendChild(f);
+      f.submit();
+    });
+  }
+  </script>
 {% endif %}
 {% endwith %}

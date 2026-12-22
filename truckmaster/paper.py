@@ -603,7 +603,7 @@ def invoice_print_context(invoice):
                     "no": i,
                     "date": trip.trip_date or invoice.invoice_date,
                     "invoice_no": invoice.invoice_no,
-                    "challan_no": trip.trip_no,
+                    "challan_no": (booking.invoice_number if booking and booking.invoice_number else trip.trip_no),
                     "lorry": (trip.truck.registration_no if trip.truck_id else "") or (invoice.truck.registration_no if invoice.truck_id else ""),
                     "from_location": trip.start_location or invoice.from_location or "",
                     "destination": trip.destination or invoice.destination or "",
