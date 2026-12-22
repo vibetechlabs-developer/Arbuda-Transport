@@ -102,8 +102,7 @@
           <a href="/" class="app-brand-link">
             {% if company_profile.company_logo %}
             <img src="..{{ company_profile.company_logo }}" alt="logo" width="40px">
-            <span class="app-brand-text demo menu-text fw-bolder ms-2 text-capitalize">{{
-              company_info.company_name.split.0 }}</span>
+            <span class="app-brand-text demo menu-text fw-bolder ms-2 text-capitalize">{{ company_info.company_name.split.0 }}</span>
             {% else %}
             <span class="app-brand-logo demo">
               <!-- <svg width="25" viewBox="0 0 25 42" version="1.1" xmlns="http://www.w3.org/2000/svg"
@@ -149,8 +148,7 @@
                 </g>
               </svg> -->
             </span>
-            <span class="app-brand-text demo menu-text fw-bolder ms-2 text-capitalize">{{
-              company_info.company_name.split.0 }}</span>
+            <span class="app-brand-text demo menu-text fw-bolder ms-2 text-capitalize">{{ company_info.company_name.split.0 }}</span>
             {% endif %}
 
           </a>
@@ -279,76 +277,23 @@
               <div data-i18n="Truck Master">TRUCK MASTER</div>
             </a>
             <ul class="menu-sub" style="list-style-type: none;">
-              <li class="menu-item {% if request.path == '/truck-master/dashboard' %}active{% endif %}"><a
-                  href="/truck-master/dashboard" class="menu-link">
-                  <div class="ms-4">Truck Dashboard</div>
-                </a></li>
-              <li class="menu-item {% if request.path == '/truck-master/trucks' %}active{% endif %}"><a
-                  href="/truck-master/trucks" class="menu-link">
-                  <div class="ms-4">Truck Master</div>
-                </a></li>
-              <li class="menu-item {% if request.path == '/truck-master/drivers' %}active{% endif %}"><a
-                  href="/truck-master/drivers" class="menu-link">
-                  <div class="ms-4">Driver Master</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/bookings' in request.path %}active{% endif %}"><a
-                  href="/truck-master/bookings" class="menu-link">
-                  <div class="ms-4">Truck Booking</div>
-                </a></li>
-              <li class="menu-item {% if request.path == '/truck-master/diesel' %}active{% endif %}"><a
-                  href="/truck-master/diesel" class="menu-link">
-                  <div class="ms-4">Diesel Management</div>
-                </a></li>
-              <li class="menu-item {% if request.path == '/truck-master/expenses' %}active{% endif %}"><a
-                  href="/truck-master/expenses" class="menu-link">
-                  <div class="ms-4">Truck Expenses</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/toll' in request.path %}active{% endif %}"><a
-                  href="/truck-master/toll" class="menu-link">
-                  <div class="ms-4">Toll & FASTag Management</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/maintenance' in request.path %}active{% endif %}"><a
-                  href="/truck-master/maintenance" class="menu-link">
-                  <div class="ms-4">Maintenance & Repairing</div>
-                </a></li>
-              <li
-                class="menu-item {% if '/truck-master/salary' in request.path or '/truck-master/advances' in request.path %}active{% endif %}">
-                <a href="/truck-master/salary" class="menu-link">
-                  <div class="ms-4">Driver Salary & Advances</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/documents' in request.path %}active{% endif %}"><a
-                  href="/truck-master/documents" class="menu-link">
-                  <div class="ms-4">Insurance & Documents</div>
-                </a></li>
-              <li
-                class="menu-item {% if '/truck-master/loans' in request.path or '/truck-master/emi' in request.path %}active{% endif %}">
-                <a href="/truck-master/loans" class="menu-link">
-                  <div class="ms-4">Loan & EMI Management</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/parties' in request.path %}active{% endif %}"><a
-                  href="/truck-master/parties" class="menu-link">
-                  <div class="ms-4">Party / Customer Management</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/invoices' in request.path %}active{% endif %}"><a
-                  href="/truck-master/invoices" class="menu-link">
-                  <div class="ms-4">Transport Invoices</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/payments' in request.path %}active{% endif %}"><a
-                  href="/truck-master/payments" class="menu-link">
-                  <div class="ms-4">Payment & Outstanding</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/payment-history' in request.path %}active{% endif %}"><a
-                  href="{% url 'tm-payment-history' %}" class="menu-link">
-                  <div class="ms-4">Payment History</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/vouchers' in request.path %}active{% endif %}"><a
-                  href="/truck-master/vouchers" class="menu-link">
-                  <div class="ms-4">Voucher Management</div>
-                </a></li>
-              <li class="menu-item {% if '/truck-master/reports' in request.path %}active{% endif %}"><a
-                  href="/truck-master/reports" class="menu-link">
-                  <div class="ms-4">Reports & Profit & Loss</div>
-                </a></li>
+              <li class="menu-item {% if request.path == '/truck-master/dashboard' %}active{% endif %}"><a href="/truck-master/dashboard" class="menu-link"><div class="ms-4">Truck Dashboard</div></a></li>
+              <li class="menu-item {% if request.path == '/truck-master/trucks' %}active{% endif %}"><a href="/truck-master/trucks" class="menu-link"><div class="ms-4">Truck Master</div></a></li>
+              <li class="menu-item {% if request.path == '/truck-master/drivers' %}active{% endif %}"><a href="/truck-master/drivers" class="menu-link"><div class="ms-4">Driver Master</div></a></li>
+              <li class="menu-item {% if '/truck-master/bookings' in request.path %}active{% endif %}"><a href="/truck-master/bookings" class="menu-link"><div class="ms-4">Truck Booking</div></a></li>
+              <li class="menu-item {% if request.path == '/truck-master/diesel' %}active{% endif %}"><a href="/truck-master/diesel" class="menu-link"><div class="ms-4">Diesel Management</div></a></li>
+              <li class="menu-item {% if request.path == '/truck-master/expenses' %}active{% endif %}"><a href="/truck-master/expenses" class="menu-link"><div class="ms-4">Truck Expenses</div></a></li>
+              <li class="menu-item {% if '/truck-master/toll' in request.path %}active{% endif %}"><a href="/truck-master/toll" class="menu-link"><div class="ms-4">Toll & FASTag Management</div></a></li>
+              <li class="menu-item {% if '/truck-master/maintenance' in request.path %}active{% endif %}"><a href="/truck-master/maintenance" class="menu-link"><div class="ms-4">Maintenance & Repairing</div></a></li>
+              <li class="menu-item {% if '/truck-master/salary' in request.path or '/truck-master/advances' in request.path %}active{% endif %}"><a href="/truck-master/salary" class="menu-link"><div class="ms-4">Driver Salary & Advances</div></a></li>
+              <li class="menu-item {% if '/truck-master/documents' in request.path %}active{% endif %}"><a href="/truck-master/documents" class="menu-link"><div class="ms-4">Insurance & Documents</div></a></li>
+              <li class="menu-item {% if '/truck-master/loans' in request.path or '/truck-master/emi' in request.path %}active{% endif %}"><a href="/truck-master/loans" class="menu-link"><div class="ms-4">Loan & EMI Management</div></a></li>
+              <li class="menu-item {% if '/truck-master/parties' in request.path %}active{% endif %}"><a href="/truck-master/parties" class="menu-link"><div class="ms-4">Party / Customer Management</div></a></li>
+              <li class="menu-item {% if '/truck-master/invoices' in request.path %}active{% endif %}"><a href="/truck-master/invoices" class="menu-link"><div class="ms-4">Transport Invoices</div></a></li>
+              <li class="menu-item {% if '/truck-master/payments' in request.path %}active{% endif %}"><a href="/truck-master/payments" class="menu-link"><div class="ms-4">Payment & Outstanding</div></a></li>
+              <li class="menu-item {% if '/truck-master/payment-history' in request.path %}active{% endif %}"><a href="{% url 'tm-payment-history' %}" class="menu-link"><div class="ms-4">Payment History</div></a></li>
+              <li class="menu-item {% if '/truck-master/vouchers' in request.path %}active{% endif %}"><a href="/truck-master/vouchers" class="menu-link"><div class="ms-4">Voucher Management</div></a></li>
+              <li class="menu-item {% if '/truck-master/reports' in request.path %}active{% endif %}"><a href="/truck-master/reports" class="menu-link"><div class="ms-4">Reports & Profit & Loss</div></a></li>
             </ul>
           </li>
         </ul>
