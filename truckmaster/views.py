@@ -761,8 +761,7 @@ def party_delete(request, pk):
 @session_required
 def booking_list(request):
     columns = [
-        ("booking_no", "Booking No"),
-        ("invoice_number", "Invoice No"),
+        ("invoice_number", "Challan No"),
         ("booking_date", "Date"),
         ("party.name", "Party"),
         ("source_location", "From"),
@@ -839,7 +838,7 @@ class ExpenseEntryForm(forms.ModelForm):
     def clean(self):
         data = super().clean()
         category = data.get("category")
-        if data.get("payment_mode") == "credit" and not data.get("expense_party"):
+        if not self.for_booking and data.get("payment_mode") == "credit" and not data.get("expense_party"):
             self.add_error("expense_party", "Select the expense party for a credit expense.")
         if category and category.code == "other" and (data.get("custom_category") or "").casefold() == "diesel":
             self.add_error("custom_category", "Use Diesel Management to record a diesel bill.")
@@ -898,18 +897,16 @@ def booking_form(request, pk=None):
         obj.booking_date = parse_date(request.POST.get("booking_date"), timezone.localdate())
         obj.invoice_number = (request.POST.get("invoice_number") or "").strip()
         obj.party = get_object_or_404(_income_parties(company_id), pk=_int(request.POST.get("party")))
-        obj.contact_number = request.POST.get("contact_number")
         obj.source_location = request.POST.get("source_location")
         obj.destination = request.POST.get("destination")
-        obj.district = request.POST.get("district", "").strip()
         obj.taluka = request.POST.get("taluka", "").strip()
+        obj.district = request.POST.get("district", "").strip()
         obj.material_description = request.POST.get("material_description")
         obj.total_weight = _dec(request.POST.get("total_weight"))
-        obj.weight_unit = request.POST.get("weight_unit") or "MT"
+        obj.weight_unit = obj.weight_unit or "MT"
         obj.freight_rate = _dec(request.POST.get("freight_rate"))
         obj.rate_type = request.POST.get("rate_type") or "fixed"
-        km = _int(request.POST.get("km"))
-        obj.total_freight = calculate_freight(obj.rate_type, obj.freight_rate, obj.total_weight, km)
+        obj.total_freight = calculate_freight(obj.rate_type, obj.freight_rate, obj.total_weight)
         obj.advance_amount = _dec(request.POST.get("advance_amount"))
         obj.balance_amount = d2(obj.total_freight - obj.advance_amount)
         obj.payment_mode = request.POST.get("payment_mode") or "cash"
@@ -935,7 +932,7 @@ def booking_form(request, pk=None):
                     messages.error(request, f"Select a valid booking {field}.")
                     valid = False
         if len(obj.invoice_number) > 60:
-            messages.error(request, "Invoice number must be 60 characters or fewer.")
+            messages.error(request, "Challan number must be 60 characters or fewer.")
             valid = False
         if len(obj.district) > 100 or len(obj.taluka) > 100:
             messages.error(request, "District and taluka must each be 100 characters or fewer.")
@@ -953,12 +950,12 @@ def booking_form(request, pk=None):
                         created_trip = create_trip_from_booking(obj, actor(request))
                     except ValueError as exc:
                         trip_warning = True
-                        messages.warning(request, f"Booking {obj.booking_no} saved, but trip was not created: {exc}")
+                        messages.warning(request, f"Booking saved, but trip was not created: {exc}")
                 if created_trip:
-                    messages.success(request, f"Booking {obj.booking_no} saved and Trip {created_trip.trip_no} created.")
+                    messages.success(request, f"Booking saved and Trip {created_trip.trip_no} created.")
                     _notify_same_day_trips(request, company_id, created_trip)
                 elif not trip_warning:
-                    messages.success(request, f"Booking {obj.booking_no} saved. Freight {obj.total_freight}.")
+                    messages.success(request, f"Booking saved. Freight {obj.total_freight}.")
                 return redirect("tm-booking-detail", pk=obj.id)
         except IntegrityError:
             obj.pk = pk
@@ -1376,6 +1373,22 @@ def expense_form(request, pk=None):
 
 
 @session_required
+@require_POST
+def expense_delete(request, pk):
+    obj = get_object_or_404(ExpenseEntry.objects.for_company(_company(request)), pk=pk)
+    fallback = reverse("tm-booking-detail", args=[obj.booking_id]) if obj.booking_id else reverse("tm-expense-list")
+    next_url = request.POST.get("next") or ""
+    if not next_url.startswith("/") or next_url.startswith("//"):
+        next_url = fallback
+    if obj.payments.filter(is_deleted=False).exists():
+        messages.error(request, "Expense has payments and cannot be deleted.")
+        return redirect(next_url)
+    obj.soft_delete()
+    messages.success(request, "Expense deleted.")
+    return redirect(next_url)
+
+
+@session_required
 def toll_list(request):
     if request.method == "POST" and request.FILES.get("statement"):
         created, skipped, errors = import_fastag_csv(
@@ -1679,6 +1692,7 @@ def _serialize_invoice_trip(trip):
     return {
         "id": trip.id,
         "trip_no": trip.trip_no,
+        "challan_no": (booking.invoice_number if booking and booking.invoice_number else trip.trip_no),
         "unit": booking.weight_unit if booking else "",
         "rate_type": booking.get_rate_type_display() if booking else "",
         "trip_date": trip.trip_date.strftime("%d-%m-%Y") if trip.trip_date else "",
@@ -1694,7 +1708,7 @@ def _serialize_invoice_trip(trip):
         "freight": str(freight),
         "advance": str(advance),
         "party_id": booking.party_id if booking else None,
-        "label": f"{trip.trip_no} | {truck_reg or '-'} | {trip.start_location} -> {trip.destination}",
+        "label": f"{(booking.invoice_number if booking and booking.invoice_number else trip.trip_no)} | {truck_reg or '-'} | {trip.start_location} -> {trip.destination}",
     }
 
 
