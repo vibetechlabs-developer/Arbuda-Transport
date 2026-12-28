@@ -1,0 +1,38 @@
+{% extends 'masterpage.html' %}
+{% block title %}<title>ARBUDA | Party Ledger</title>{% endblock %}
+{% block content %}
+<div class="container-xxl mt-3">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div><h4 class="fw-bold mb-1">Party Ledger</h4><div>{{ party.name }}</div></div>
+    <div class="d-flex gap-2">
+      <a class="btn btn-outline-secondary" href="{% url 'tm-party-list' %}">Parties</a>
+      <a class="btn btn-outline-primary" target="_blank" rel="noopener" href="{% url 'tm-party-ledger-pdf' party.id %}?start={{ start|date:'Y-m-d' }}&amp;end={{ end|date:'Y-m-d' }}&amp;view=1">Preview PDF</a>
+      <a class="btn btn-primary" href="{% url 'tm-party-ledger-pdf' party.id %}?start={{ start|date:'Y-m-d' }}&amp;end={{ end|date:'Y-m-d' }}">Download PDF</a>
+    </div>
+  </div>
+  <div class="card mb-3"><div class="card-body">
+    <form method="get" class="row g-2 align-items-end">
+      <div class="col-md-3"><label class="form-label" for="ledger-start">From</label><input class="form-control" type="date" id="ledger-start" name="start" value="{{ start|date:'Y-m-d' }}"></div>
+      <div class="col-md-3"><label class="form-label" for="ledger-end">To</label><input class="form-control" type="date" id="ledger-end" name="end" value="{{ end|date:'Y-m-d' }}"></div>
+      <div class="col-auto"><button class="btn btn-primary">Apply</button> <a class="btn btn-outline-secondary" href="{% url 'tm-party-ledger' party.id %}">Reset</a></div>
+    </form>
+  </div></div>
+  <div class="row g-3 mb-3">
+    <div class="col-md-4"><div class="card"><div class="card-body"><div class="text-muted">Expenses</div><strong class="fs-4">₹{{ expense_total|floatformat:2 }}</strong></div></div></div>
+    <div class="col-md-4"><div class="card"><div class="card-body"><div class="text-muted">Payments made</div><strong class="fs-4">₹{{ payment_total|floatformat:2 }}</strong></div></div></div>
+    <div class="col-md-4"><div class="card"><div class="card-body"><div class="text-muted">Closing balance</div><strong class="fs-4">₹{% if ledger.closing < 0 %}{{ ledger.closing|stringformat:"s"|slice:"1:" }}{% else %}{{ ledger.closing|floatformat:2 }}{% endif %} {% if ledger.closing < 0 %}Cr{% elif ledger.closing > 0 %}Dr{% endif %}</strong></div></div></div>
+  </div>
+  <div class="card"><div class="card-body">
+    <div class="text-center mb-3"><h4>{{ company_name }}</h4><div>{{ company_address }}</div><h5 class="mt-2">{{ party.name }}</h5><div>Ledger Account</div><div>{{ party.address }} {{ party.city }} {{ party.state }}</div></div>
+    <div class="table-responsive"><table class="table table-sm align-middle">
+      <thead><tr><th>Date</th><th>Particulars</th><th>Vch Type</th><th>Vch No.</th><th class="text-end">Debit</th><th class="text-end">Credit</th></tr></thead>
+      <tbody>
+        {% if ledger.opening %}<tr><td></td><td>Opening Balance</td><td></td><td></td><td class="text-end">{% if ledger.opening > 0 %}{{ ledger.opening|floatformat:2 }}{% endif %}</td><td class="text-end">{% if ledger.opening < 0 %}{{ ledger.opening|stringformat:"s"|slice:"1:" }}{% endif %}</td></tr>{% endif %}
+        {% for row in ledger.rows %}<tr><td>{{ row.date|date:'d-M-y' }}</td><td>{{ row.particulars }}</td><td>{{ row.type }}</td><td>{{ row.reference }}</td><td class="text-end">{% if row.debit %}{{ row.debit|floatformat:2 }}{% endif %}</td><td class="text-end">{% if row.credit %}{{ row.credit|floatformat:2 }}{% endif %}</td></tr>
+        {% empty %}<tr><td colspan="6" class="text-muted text-center py-3">No entries in this period.</td></tr>{% endfor %}
+        <tr class="fw-bold"><td></td><td>Closing Balance</td><td></td><td></td><td class="text-end">{% if ledger.closing < 0 %}{{ ledger.closing|stringformat:"s"|slice:"1:" }}{% endif %}</td><td class="text-end">{% if ledger.closing > 0 %}{{ ledger.closing|floatformat:2 }}{% endif %}</td></tr>
+      </tbody>
+    </table></div>
+  </div></div>
+</div>
+{% endblock %}

@@ -1,0 +1,19 @@
+{% extends 'masterpage.html' %}
+{% block title %}<title>ARBUDA | Party Ledger</title>{% endblock %}
+{% block content %}
+<div class="container-xxl mt-3">
+  <h4 class="fw-bold mb-3">Party Ledger</h4>
+  <div class="card"><div class="card-body">
+    <form method="get" class="row g-3 align-items-end">
+      <div class="col-md-6">
+        <label class="form-label" for="ledger-party">Party</label>
+        <select id="ledger-party" name="party" class="form-select" required>
+          <option value="">Select party</option>
+          {% for party in tm_parties %}<option value="{{ party.pk }}">{{ party.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="col-auto"><button class="btn btn-primary">Open ledger</button></div>
+    </form>
+  </div></div>
+</div>
+{% endblock %}

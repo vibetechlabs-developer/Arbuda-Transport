@@ -70,6 +70,7 @@
               <td>
                 {% if has_detail %}<a class="btn btn-sm btn-outline-primary" href="{% url detail_name pk=obj.id %}"><i class="bx bx-show"></i></a>{% endif %}
                 {% if edit_name %}<a class="btn btn-sm btn-outline-primary" href="{% url edit_name pk=obj.id %}"><i class="bx bx-edit"></i></a>{% endif %}
+                {% if entity == "party" %}<a class="btn btn-sm btn-outline-primary" href="{% url 'tm-party-ledger' obj.id %}">Ledger</a>{% endif %}
                 {% if has_delete %}
                 <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#del{{ obj.id }}"><i class="bx bx-trash"></i></button>
                 <div class="modal fade" id="del{{ obj.id }}" tabindex="-1">
@@ -102,6 +103,7 @@
       </div>
       {% endif %}
     </div>
+    {% block after_list %}{% endblock %}
   </div>
 </div>
 {% endblock %}

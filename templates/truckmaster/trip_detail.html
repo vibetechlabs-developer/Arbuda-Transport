@@ -6,7 +6,7 @@
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <h4 class="mb-0">Challan No. {{ obj.booking.invoice_number|default:obj.trip_no }} <span class="badge bg-label-primary">{{ obj.get_status_display }}</span></h4>
     <div class="d-flex gap-2 flex-wrap">
-      <a class="btn btn-outline-secondary" href="{% url 'tm-trip-list' %}">Back</a>
+      <a class="btn btn-outline-secondary" href="{% if obj.booking_id %}{% url 'tm-booking-detail' obj.booking_id %}{% else %}{% url 'tm-booking-list' %}{% endif %}">Back</a>
       <a class="btn btn-outline-primary" href="{% url 'tm-trip-edit' obj.id %}">Edit</a>
       <a class="btn btn-outline-primary" href="{% url 'tm-voucher-form' %}?trip={{ obj.id }}">Voucher</a>
       <a class="btn btn-primary" href="{% url 'tm-invoice-form' %}">Create Invoice</a>

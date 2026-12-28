@@ -55,6 +55,8 @@ from truckmaster.paper import (
     voucher_month_context,
 )
 from truckmaster.paper_pdf import invoice_statement_pdf, pnl_pdf, vakara_pdf, voucher_month_pdf
+from truckmaster.party_ledger import build_party_ledger
+from truckmaster.reports import party_ledger_story
 from truckmaster.reports import company_header, company_profile_meta, export_rows, pdf_response, table_story, voucher_pdf
 from truckmaster.services import (
     actor,
@@ -89,6 +91,41 @@ from truckmaster.services import (
 )
 
 ZERO = Decimal("0.00")
+
+
+def _master_delete_view(model, list_name, label, blocked=None):
+    @session_required
+    @require_POST
+    def delete_record(request, pk):
+        with transaction.atomic():
+            obj = get_object_or_404(
+                model.objects.for_company(_company(request)).select_for_update(), pk=pk
+            )
+            if blocked and blocked(obj):
+                messages.error(request, f"{label} has linked payments and cannot be deleted.")
+            else:
+                obj.soft_delete()
+                messages.success(request, f"{label} deleted.")
+        return redirect(list_name)
+    return delete_record
+
+
+def _has_payments(obj):
+    return obj.payments.filter(is_deleted=False).exists()
+
+
+diesel_delete = _master_delete_view(DieselEntry, "tm-diesel-list", "Diesel bill", _has_payments)
+toll_delete = _master_delete_view(TollEntry, "tm-toll-list", "Toll entry")
+maintenance_delete = _master_delete_view(MaintenanceEntry, "tm-maintenance-list", "Maintenance entry")
+salary_delete = _master_delete_view(DriverSalary, "tm-salary-list", "Salary")
+document_delete = _master_delete_view(TruckDocument, "tm-document-list", "Document")
+loan_delete = _master_delete_view(TruckLoan, "tm-loan-list", "Loan", _has_payments)
+invoice_delete = _master_delete_view(
+    TransportInvoice, "tm-invoice-list", "Invoice",
+    lambda obj: bool(obj.received_amount or obj.advance or
+                     PaymentEntry.objects.filter(invoice=obj, is_deleted=False).exists()),
+)
+voucher_delete = _master_delete_view(Voucher, "tm-voucher-list", "Voucher")
 
 
 def _company(request):
@@ -387,7 +424,8 @@ def _list_view(request, model, template, title, columns, search_fields, date_fie
         status=request.GET.get("status", ""),
         statuses=getattr(model, "STATUS_CHOICES", None),
         has_detail=entity in {"truck", "driver", "booking", "trip", "round", "invoice", "voucher"},
-        has_delete=entity in {"truck", "driver", "party", "booking", "trip"},
+        has_delete=entity in {"truck", "driver", "party", "booking", "trip", "diesel", "expense",
+                              "toll", "maintenance", "salary", "document", "loan", "invoice", "voucher"},
     )
     if extra:
         ctx.update(extra)
@@ -749,9 +787,65 @@ def party_delete(request, pk):
     if obj.diesel_bills.filter(is_deleted=False).exists():
         messages.error(request, "This party has diesel bills and cannot be deleted.")
         return redirect("tm-party-list")
+    if (obj.truck_expenses.filter(is_deleted=False).exists()
+            or TransportInvoice.objects.filter(party=obj, is_deleted=False).exists()
+            or PaymentEntry.objects.filter(party=obj, is_deleted=False).exists()
+            or PartyOutstanding.objects.filter(party=obj, is_deleted=False).exists()
+            or IncomeEntry.objects.filter(party=obj, is_deleted=False).exists()):
+        messages.error(request, "This party has ledger entries and cannot be deleted.")
+        return redirect("tm-party-list")
     obj.soft_delete()
     messages.success(request, "Party deleted.")
     return redirect("tm-party-list")
+
+
+@session_required
+def party_ledger_home(request):
+    company_id = _company(request)
+    if request.GET.get("party"):
+        party = get_object_or_404(Party.objects.for_company(company_id), pk=_int(request.GET["party"]))
+        return redirect("tm-party-ledger", pk=party.pk)
+    return render(request, "truckmaster/party_ledger_home.html", _base_ctx(request))
+
+
+def _party_ledger_context(request, pk):
+    company_id = _company(request)
+    party = get_object_or_404(Party.objects.for_company(company_id), pk=pk)
+    form = forms.Form(request.GET or None)
+    form.fields["start"] = forms.DateField(required=False)
+    form.fields["end"] = forms.DateField(required=False)
+    if form.is_bound and not form.is_valid():
+        return company_id, party, None, None, None
+    start = form.cleaned_data.get("start") if form.is_bound else None
+    end = form.cleaned_data.get("end") if form.is_bound else None
+    if start and end and start > end:
+        return company_id, party, start, end, None
+    return company_id, party, start, end, build_party_ledger(company_id, party, start, end)
+
+
+@session_required
+def party_ledger(request, pk):
+    company_id, party, start, end, ledger = _party_ledger_context(request, pk)
+    if ledger is None:
+        messages.error(request, "Enter a valid date range.")
+        return redirect("tm-party-ledger", pk=pk)
+    return render(request, "truckmaster/party_ledger.html", _base_ctx(
+        request, party=party, ledger=ledger, start=start, end=end,
+        expense_total=sum((r["credit"] for r in ledger["rows"] if r["type"] == "Expenses"), ZERO),
+        payment_total=sum((r["debit"] for r in ledger["rows"] if r["type"] == "Payment"), ZERO),
+    ))
+
+
+@session_required
+def party_ledger_pdf(request, pk):
+    company_id, party, start, end, ledger = _party_ledger_context(request, pk)
+    if ledger is None:
+        messages.error(request, "Enter a valid date range.")
+        return redirect("tm-party-ledger", pk=pk)
+    response = pdf_response("party_ledger.pdf", party_ledger_story(company_id, party, ledger, start, end))
+    if request.GET.get("view") == "1":
+        response["Content-Disposition"] = response["Content-Disposition"].replace("attachment", "inline", 1)
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -1033,31 +1127,15 @@ def booking_delete(request, pk):
 
 @session_required
 def trip_list(request):
-    columns = [
-        ("trip_no", "Challan No."),
-        ("trip_date", "Date"),
-        ("truck.registration_no", "Truck"),
-        ("driver.name", "Driver"),
-        ("start_location", "From"),
-        ("destination", "To"),
-        ("freight_amount", "Freight"),
-        ("status", "Status"),
-    ]
-    return _list_view(
-        request,
-        Trip,
-        "truckmaster/crud_list.html",
-        "Trip Management",
-        columns,
-        ["trip_no", "start_location", "destination", "truck__registration_no"],
-        "trip_date",
-        reverse("tm-trip-form"),
-        entity="trip",
-    )
+    # Trips remain linked to bookings for invoices and operating records.
+    # The standalone Trip Management screen has been retired.
+    return redirect("tm-booking-list")
 
 
 @session_required
 def trip_form(request, pk=None):
+    if not pk:
+        return redirect("tm-booking-list")
     company_id = _company(request)
     obj = get_object_or_404(Trip.objects.for_company(company_id), pk=pk) if pk else Trip(company_id_id=company_id)
     if request.method == "POST":
@@ -1319,8 +1397,19 @@ def expense_form(request, pk=None):
             request.POST or None, request.FILES or None,
             instance=obj, company_id=company_id, for_booking=False,
         )
+        if request.method == "POST" and "truck" not in request.POST:
+            form.fields["truck"].disabled = True
         if request.method == "POST" and form.is_valid():
             try:
+                paid = obj.payments.filter(is_deleted=False).aggregate(total=Sum("amount"))["total"] or ZERO
+                original = ExpenseEntry.objects.for_company(company_id).get(pk=pk)
+                if paid and (form.cleaned_data["amount"] < paid
+                             or form.cleaned_data["expense_party"] != original.expense_party
+                             or form.cleaned_data["payment_mode"] != "credit"):
+                    form.add_error(None, "Keep the expense party and Credit mode, and do not reduce the amount below payments.")
+                    return render(request, "truckmaster/expense_form.html", _base_ctx(
+                        request, obj=obj, is_edit=True, edit_form=form, categories=categories, other_id=other_id,
+                    ))
                 form.save_entry(request, company_id)
                 messages.success(request, "Expense saved.")
                 return redirect("tm-expense-list")
@@ -1492,7 +1581,8 @@ def salary_list(request):
         ("paid_amount", "Paid"),
         ("pending_salary", "Pending"),
     ]
-    return _list_view(request, DriverSalary, "truckmaster/salary_list.html", "Driver Salary & Advances", columns, ["driver__name"], "salary_month", reverse("tm-salary-form"), entity="salary")
+    return _list_view(request, DriverSalary, "truckmaster/salary_list.html", "Driver Salary & Advances", columns, ["driver__name"], "salary_month", reverse("tm-salary-form"),
+                      extra={"advances": DriverAdvance.objects.for_company(_company(request)).select_related("driver")[:100]}, entity="salary")
 
 
 @session_required
@@ -1543,6 +1633,99 @@ def advance_form(request):
     return render(request, "truckmaster/advance_form.html", _base_ctx(request))
 
 
+def _operating_edit(model, fields, label, delete_name, back):
+    @session_required
+    def edit(request, pk):
+        company_id = _company(request)
+        entry = get_object_or_404(model.objects.for_company(company_id), pk=pk)
+        form_class = forms.modelform_factory(model, fields=fields, widgets={
+            field: forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")
+            for field in fields if field.endswith("_date")
+        })
+        form = form_class(request.POST or None, instance=entry)
+        if request.method == "POST" and form.is_valid():
+            if "amount" in fields and form.cleaned_data["amount"] <= 0:
+                form.add_error("amount", "Enter an amount greater than zero.")
+            else:
+                form.save()
+                messages.success(request, f"{label} updated.")
+                return redirect(back, **({"pk": entry.driver_id} if back == "tm-driver-detail" else {}))
+        back_url = reverse(back, kwargs={"pk": entry.driver_id} if back == "tm-driver-detail" else None)
+        return render(request, "truckmaster/payment_correction.html", _base_ctx(
+            request, form=form, form_title=f"Edit {label}", delete_url=reverse(delete_name, args=[pk]), back_url=back_url,
+        ))
+    return edit
+
+
+def _attendance_delete(request, pk):
+    entry = get_object_or_404(DriverAttendance.objects.for_company(_company(request)), pk=pk)
+    driver_id = entry.driver_id
+    entry.soft_delete()
+    messages.success(request, "Attendance deleted.")
+    return redirect("tm-driver-detail", pk=driver_id)
+
+
+attendance_delete = session_required(require_POST(_attendance_delete))
+advance_delete = _master_delete_view(DriverAdvance, "tm-salary-list", "Advance")
+advance_edit = _operating_edit(
+    DriverAdvance, ["entry_date", "amount", "payment_mode", "remarks"], "Advance",
+    "tm-advance-delete", "tm-salary-list",
+)
+attendance_edit = _operating_edit(
+    DriverAttendance, ["attendance_date", "status", "remarks"], "Attendance",
+    "tm-attendance-delete", "tm-driver-detail",
+)
+
+
+@session_required
+def emi_edit(request, pk):
+    company_id = _company(request)
+    entry = get_object_or_404(LoanEmiPayment.objects.for_company(company_id), pk=pk)
+    form_class = forms.modelform_factory(
+        LoanEmiPayment, fields=["due_date", "payment_date", "amount", "payment_mode", "remarks"],
+        widgets={field: forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")
+                 for field in ("due_date", "payment_date")},
+    )
+    form = form_class(request.POST or None, instance=entry)
+    if request.method == "POST" and form.is_valid():
+        try:
+            with transaction.atomic():
+                locked = get_object_or_404(LoanEmiPayment.objects.for_company(company_id).select_for_update(), pk=pk)
+                loan = get_object_or_404(TruckLoan.objects.for_company(company_id).select_for_update(), pk=locked.loan_id)
+                amount = form.cleaned_data["amount"]
+                available = loan.outstanding + locked.amount
+                if amount <= 0 or amount > available:
+                    raise ValueError("Enter a positive amount within the loan balance.")
+                loan.outstanding = available - amount
+                loan.save(update_fields=["outstanding", "updated_at"])
+                form.save()
+        except (ValueError, IntegrityError) as exc:
+            form.add_error(None, str(exc) if isinstance(exc, ValueError) else "An EMI for that due date already exists.")
+        else:
+            messages.success(request, "EMI updated.")
+            return redirect("tm-loan-list")
+    return render(request, "truckmaster/payment_correction.html", _base_ctx(
+        request, form=form, form_title="Edit EMI", delete_url=reverse("tm-emi-delete", args=[pk]),
+        back_url=reverse("tm-loan-list"),
+    ))
+
+
+@session_required
+@require_POST
+def emi_delete(request, pk):
+    company_id = _company(request)
+    with transaction.atomic():
+        entry = get_object_or_404(LoanEmiPayment.objects.for_company(company_id).select_for_update(), pk=pk)
+        loan = get_object_or_404(TruckLoan.objects.for_company(company_id).select_for_update(), pk=entry.loan_id)
+        loan.paid_emi_count = max(loan.paid_emi_count - 1, 0)
+        loan.pending_emi_count = max(loan.tenure_months - loan.paid_emi_count, 0)
+        loan.outstanding += entry.amount
+        loan.save(update_fields=["paid_emi_count", "pending_emi_count", "outstanding", "updated_at"])
+        entry.soft_delete()
+    messages.success(request, "EMI deleted and loan balance updated.")
+    return redirect("tm-loan-list")
+
+
 @session_required
 def document_list(request):
     columns = [
@@ -1589,7 +1772,8 @@ def loan_list(request):
         ("pending_emi_count", "Pending EMI"),
         ("outstanding", "Outstanding"),
     ]
-    return _list_view(request, TruckLoan, "truckmaster/loan_list.html", "Loan & EMI", columns, ["finance_company", "truck__registration_no"], None, reverse("tm-loan-form"), entity="loan")
+    return _list_view(request, TruckLoan, "truckmaster/loan_list.html", "Loan & EMI", columns, ["finance_company", "truck__registration_no"], None, reverse("tm-loan-form"),
+                      extra={"emi_payments": LoanEmiPayment.objects.for_company(_company(request)).select_related("loan__truck")[:100]}, entity="loan")
 
 
 @session_required
@@ -1820,8 +2004,11 @@ def _outstanding_rows(company_id):
 
     def append(target, key, date_value, party, description, reference, amount, edit_url=None):
         if amount > 0:
+            kind, pk = key.split(":")
+            action_url = reverse(f"tm-outstanding-edit" if kind == "manual" else f"tm-{kind}-edit", args=[pk])
             target.append(SimpleNamespace(pk=key, entry_date=date_value, party=party,
-                                          description=description, reference_no=reference, amount=amount, edit_url=edit_url))
+                                          description=description, reference_no=reference, amount=amount,
+                                          edit_url=edit_url, action_url=action_url))
 
     for entry in PartyOutstanding.objects.for_company(company_id).filter(status="open").select_related("party"):
         append(receive if entry.direction == "receive" else pay, f"manual:{entry.pk}", entry.entry_date,
@@ -1920,6 +2107,12 @@ def _payment_history_rows(company_id):
 def payment_history(request):
     company_id = _company(request)
     all_rows = _payment_history_rows(company_id)
+    party_ids = dict(Party.objects.for_company(company_id).values_list("name", "pk"))
+    for row in all_rows:
+        row.party_id = party_ids.get(row.party)
+        kind, pk = row.pk.split(":")
+        row.edit_url = reverse(f"tm-outstanding-edit" if kind == "manual" else f"tm-{kind}-edit", args=[pk])
+        row.delete_url = reverse(f"tm-outstanding-delete" if kind == "manual" else f"tm-{kind}-delete", args=[pk])
     categories = sorted({row.category_key: row.category for row in all_rows}.items(), key=lambda item: item[1].lower())
     parties = sorted({row.party for row in all_rows}, key=str.lower)
     party = request.GET.get("party", "").strip()
@@ -2016,6 +2209,19 @@ def payment_register(request):
 def payment_list(request):
     company_id = _company(request)
     received, payable = _outstanding_rows(company_id)
+    filters = _payment_filters(request, company_id)
+    party_type, category = filters["party_type"], filters["expense_category"]
+    if party_type:
+        received = [row for row in received if getattr(row.party, "party_type", None) == party_type]
+        payable = [row for row in payable if getattr(row.party, "party_type", None) == party_type]
+    if category:
+        if category.code == "diesel":
+            payable = [row for row in payable if row.pk.startswith("diesel:")]
+        else:
+            ids = set(ExpenseEntry.objects.for_company(company_id).filter(category=category).values_list("pk", flat=True))
+            payable = [row for row in payable if
+                       (row.pk.startswith("expense:") and int(row.pk.split(":")[1]) in ids)
+                       or (row.pk.startswith("manual:") and getattr(row.party, "expense_category_id", None) == category.pk)]
     context = _base_ctx(
         request,
         title="Payment & Outstanding",
@@ -2023,10 +2229,153 @@ def payment_list(request):
         pay_entries=Paginator(payable, 20).get_page(request.GET.get("pay_page")),
         receive_total=sum((row.amount for row in received), Decimal("0.00")),
         pay_total=sum((row.amount for row in payable), Decimal("0.00")),
-        tm_parties=Party.objects.for_company(company_id),
+        tm_parties=Party.objects.for_company(company_id).filter(**({"party_type": party_type} if party_type else {})),
         today=timezone.localdate(),
+        **filters,
     )
     return render(request, "truckmaster/payment_outstanding.html", context)
+
+
+class PaymentCorrectionForm(forms.Form):
+    payment_date = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    amount = forms.DecimalField(min_value=Decimal("0.01"), max_digits=14, decimal_places=2)
+    payment_mode = forms.ChoiceField(choices=(
+        ("cash", "Cash"), ("bank", "Bank"), ("upi", "UPI"), ("cheque", "Cheque"),
+    ))
+    reference_no = forms.CharField(max_length=80, required=False)
+    remarks = forms.CharField(max_length=255, required=False)
+
+
+class OutstandingEditForm(forms.ModelForm):
+    class Meta:
+        model = PartyOutstanding
+        fields = ["party", "entry_date", "description", "reference_no", "amount", "remarks"]
+        widgets = {"entry_date": forms.DateInput(attrs={"type": "date"})}
+
+    def __init__(self, *args, company_id, **kwargs):
+        super().__init__(*args, **kwargs)
+        party_type = "income" if self.instance.direction == "receive" else "expense"
+        self.fields["party"].queryset = Party.objects.for_company(company_id).filter(party_type=party_type)
+
+    def clean_amount(self):
+        amount = self.cleaned_data["amount"]
+        if amount <= 0:
+            raise forms.ValidationError("Enter an amount greater than zero.")
+        return amount
+
+
+@session_required
+def outstanding_edit(request, pk):
+    company_id = _company(request)
+    entry = get_object_or_404(PartyOutstanding.objects.for_company(company_id), pk=pk)
+    if entry.payments.filter(is_deleted=False).exists():
+        messages.error(request, "Reopen the entry by deleting its linked payment before editing.")
+        return redirect("tm-payment-list")
+    form = OutstandingEditForm(request.POST or None, instance=entry, company_id=company_id)
+    if request.method == "POST" and form.is_valid():
+        with transaction.atomic():
+            locked = get_object_or_404(PartyOutstanding.objects.for_company(company_id).select_for_update(), pk=pk)
+            if locked.status != entry.status or locked.payments.filter(is_deleted=False).exists():
+                messages.error(request, "This entry has already been cleared.")
+                return redirect("tm-payment-list")
+            form.save()
+        messages.success(request, "Outstanding entry updated.")
+        return redirect("tm-payment-list")
+    return render(request, "truckmaster/payment_correction.html", _base_ctx(request, form=form, outstanding=entry))
+
+
+@session_required
+@require_POST
+def outstanding_delete(request, pk):
+    with transaction.atomic():
+        entry = get_object_or_404(PartyOutstanding.objects.for_company(_company(request)).select_for_update(), pk=pk)
+        if entry.payments.filter(is_deleted=False).exists():
+            messages.error(request, "Delete the linked payment before deleting this entry.")
+        else:
+            entry.soft_delete()
+            messages.success(request, "Outstanding entry deleted.")
+    return redirect("tm-payment-list")
+
+
+def _correct_payment(payment, new_amount, company_id):
+    """Adjust linked balances while the payment and its source are locked."""
+    old_amount = payment.amount
+    delta = new_amount - old_amount
+    if payment.outstanding_entry_id:
+        entry = PartyOutstanding.objects.for_company(company_id).select_for_update().get(pk=payment.outstanding_entry_id)
+        if new_amount not in (ZERO, entry.amount):
+            raise ValueError("A cleared manual entry must match its original amount.")
+        entry.status = "paid" if new_amount else "open"
+        if not new_amount:
+            entry.cleared_date = None
+            entry.payment_mode = None
+        entry.save(update_fields=["status", "cleared_date", "payment_mode", "updated_at"])
+    if payment.diesel_id or payment.expense_id:
+        model = DieselEntry if payment.diesel_id else ExpenseEntry
+        field = "diesel_id" if payment.diesel_id else "expense_id"
+        bill = model.objects.for_company(company_id).select_for_update().get(pk=getattr(payment, field))
+        total = bill.total_amount if payment.diesel_id else bill.amount
+        others = PaymentEntry.objects.for_company(company_id).filter(**{field: bill.pk}).exclude(pk=payment.pk)
+        paid = others.aggregate(total=Sum("amount"))["total"] or ZERO
+        if paid + new_amount > total:
+            raise ValueError("Payment exceeds the bill balance.")
+    if payment.invoice_id:
+        invoice = TransportInvoice.objects.for_company(company_id).select_for_update().get(pk=payment.invoice_id)
+        if new_amount > invoice.balance + old_amount or invoice.received_amount + delta < 0:
+            raise ValueError("Payment exceeds the invoice balance.")
+        apply_payment_to_invoice(invoice, delta)
+    income_id = payment.income_id
+    if not income_id and payment.booking_id:
+        income_id = IncomeEntry.objects.for_company(company_id).filter(booking_id=payment.booking_id).values_list("pk", flat=True).first()
+    if income_id:
+        income = IncomeEntry.objects.for_company(company_id).select_for_update().get(pk=income_id)
+        if new_amount > income.pending_amount + old_amount or income.received_amount + delta < 0:
+            raise ValueError("Payment exceeds the income balance.")
+        apply_payment_to_income(income, delta)
+
+
+@session_required
+def payment_edit(request, pk):
+    company_id = _company(request)
+    payment = get_object_or_404(PaymentEntry.objects.for_company(company_id), pk=pk)
+    form = PaymentCorrectionForm(request.POST or None, initial={
+        "payment_date": payment.payment_date, "amount": payment.amount,
+        "payment_mode": payment.payment_mode, "reference_no": payment.reference_no, "remarks": payment.remarks,
+    })
+    if request.method == "POST" and form.is_valid():
+        try:
+            with transaction.atomic():
+                locked = get_object_or_404(PaymentEntry.objects.for_company(company_id).select_for_update(), pk=pk)
+                _correct_payment(locked, form.cleaned_data["amount"], company_id)
+                for field, value in form.cleaned_data.items():
+                    setattr(locked, field, value)
+                locked.save()
+                if locked.outstanding_entry_id:
+                    PartyOutstanding.objects.filter(pk=locked.outstanding_entry_id, company_id_id=company_id).update(
+                        cleared_date=locked.payment_date, payment_mode=locked.payment_mode,
+                    )
+        except ValueError as exc:
+            form.add_error(None, str(exc))
+        else:
+            messages.success(request, "Payment updated.")
+            return redirect("tm-payment-history")
+    return render(request, "truckmaster/payment_correction.html", _base_ctx(request, form=form, payment=payment))
+
+
+@session_required
+@require_POST
+def payment_delete(request, pk):
+    company_id = _company(request)
+    try:
+        with transaction.atomic():
+            payment = get_object_or_404(PaymentEntry.objects.for_company(company_id).select_for_update(), pk=pk)
+            _correct_payment(payment, ZERO, company_id)
+            payment.soft_delete()
+    except ValueError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, "Payment deleted and linked balances updated.")
+    return redirect("tm-payment-history")
 
 
 @session_required

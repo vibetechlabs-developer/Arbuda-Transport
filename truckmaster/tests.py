@@ -128,7 +128,7 @@ class TruckMasterModelTests(TestCase):
         session["company_info"] = {"company_id": self.company.pk}
         session.save()
         for name in (
-            "truck", "driver", "party", "booking", "trip",
+            "truck", "driver", "party", "booking",
             "diesel", "expense", "toll", "maintenance", "salary",
             "advance", "document", "loan", "emi", "invoice", "payment", "voucher",
         ):
@@ -301,7 +301,7 @@ class TruckMasterModelTests(TestCase):
         self.assertNotContains(response, 'name="truck"')
         self.assertNotContains(response, 'name="driver"')
         self.assertNotContains(response, 'name="trip"')
-        self.assertNotContains(response, 'name="expenses-0-truck"')
+        self.assertContains(response, 'name="expenses-0-truck"')
         self.assertNotContains(response, 'name="expenses-0-driver"')
         self.assertNotContains(response, 'name="expenses-0-trip"')
 
@@ -365,7 +365,7 @@ class TruckMasterModelTests(TestCase):
         edit_url = reverse("tm-expense-edit", args=[linked.pk])
         edit_resp = self.client.get(edit_url)
         self.assertEqual(edit_resp.status_code, 200)
-        self.assertNotContains(edit_resp, 'name="truck"')
+        self.assertContains(edit_resp, 'name="truck"')
         self.assertContains(edit_resp, 'value="2026-02-02"')
         res = self.client.post(
             edit_url,
@@ -491,12 +491,15 @@ class TruckMasterModelTests(TestCase):
         self.assertNotContains(party_form, 'name="contract"')
         self.assertNotContains(party_form, "Linked Contract")
 
-        trip_list = self.client.get(reverse("tm-trip-list"))
-        self.assertContains(trip_list, "Challan No.")
-        self.assertNotContains(trip_list, "Trip ID")
-
+        self.assertRedirects(self.client.get(reverse("tm-trip-list")), reverse("tm-booking-list"))
         truck = Truck.objects.create(company_id=self.company, registration_no="GJ09TT1111")
-        trip_form_url = reverse("tm-trip-form")
+        self.assertRedirects(self.client.get(reverse("tm-trip-form")), reverse("tm-booking-list"))
+        trip = Trip.objects.create(
+            company_id=self.company, truck=truck, trip_no="CH-101",
+            trip_date=date(2026, 3, 1), start_location="Surat", destination="Vadodara",
+            freight_amount=5000,
+        )
+        trip_form_url = reverse("tm-trip-edit", args=[trip.pk])
         trip_get = self.client.get(trip_form_url)
         self.assertContains(trip_get, 'name="trip_no"')
         self.assertNotContains(trip_get, "Auto-generated")
@@ -512,7 +515,8 @@ class TruckMasterModelTests(TestCase):
         )
         self.assertEqual(blank_trip.status_code, 200)
         self.assertContains(blank_trip, "Challan No. is required.")
-        self.assertFalse(Trip.objects.exists())
+        trip.refresh_from_db()
+        self.assertEqual(trip.trip_no, "CH-101")
 
         res = self.client.post(
             trip_form_url,
@@ -528,10 +532,14 @@ class TruckMasterModelTests(TestCase):
         self.assertEqual(res.status_code, 302)
         trip = Trip.objects.get(trip_no="CH-101")
         self.assertContains(self.client.get(reverse("tm-trip-detail", args=[trip.pk])), "Challan No. CH-101")
+        Trip.objects.create(
+            company_id=self.company, truck=truck, trip_no="CH-102",
+            trip_date=date(2026, 3, 2), start_location="Surat", destination="Vapi",
+        )
         dup = self.client.post(
             trip_form_url,
             {
-                "trip_no": "CH-101",
+                "trip_no": "CH-102",
                 "trip_date": "2026-03-02",
                 "truck": truck.pk,
                 "start_location": "Surat",
@@ -794,7 +802,7 @@ class TruckMasterModelTests(TestCase):
         trips = Trip.objects.filter(truck=truck, trip_date=date(2026, 4, 1))
         self.assertEqual(trips.count(), 4)
 
-        manual_trip = self.client.post(
+        retired_trip_form = self.client.post(
             reverse("tm-trip-form"),
             {
                 "trip_no": "CH-SD-5",
@@ -806,8 +814,8 @@ class TruckMasterModelTests(TestCase):
                 "freight_amount": "2000",
             },
         )
-        self.assertEqual(manual_trip.status_code, 302)
-        self.assertEqual(Trip.objects.filter(truck=truck, trip_date=date(2026, 4, 1)).count(), 5)
+        self.assertRedirects(retired_trip_form, reverse("tm-booking-list"))
+        self.assertEqual(Trip.objects.filter(truck=truck, trip_date=date(2026, 4, 1)).count(), 4)
 
         # Completing one trip while others are still active keeps truck on_trip until all finish
         first_trip = trips.order_by("id").first()
