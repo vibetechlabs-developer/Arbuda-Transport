@@ -2,3 +2,12 @@
 {% block extra_buttons %}
 <a class="btn btn-outline-primary" href="{% url 'tm-emi-form' %}">Record EMI</a>
 {% endblock %}
+{% block after_list %}
+<div class="card mt-3"><div class="card-body"><h5>EMI Payments</h5>
+  <div class="table-responsive"><table class="table"><thead><tr><th>Truck</th><th>Due date</th><th>Payment date</th><th>Amount</th><th>Actions</th></tr></thead><tbody>
+  {% for entry in emi_payments %}<tr><td>{{ entry.loan.truck.registration_no }}</td><td>{{ entry.due_date|date:'d-m-Y' }}</td><td>{{ entry.payment_date|date:'d-m-Y' }}</td><td>{{ entry.amount }}</td><td>
+    {% url 'tm-emi-edit' entry.pk as edit_url %}{% url 'tm-emi-delete' entry.pk as delete_url %}{% include 'truckmaster/record_actions.html' %}
+  </td></tr>{% empty %}<tr><td colspan="5">No EMI payments.</td></tr>{% endfor %}
+  </tbody></table></div>
+</div></div>
+{% endblock %}

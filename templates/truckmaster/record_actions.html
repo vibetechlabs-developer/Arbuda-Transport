@@ -1,0 +1,4 @@
+<a class="btn btn-sm btn-outline-primary" href="{{ edit_url }}">Edit</a>
+<form class="d-inline" method="post" action="{{ delete_url }}" onsubmit="return confirm('Delete this entry?');">
+  {% csrf_token %}<button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
+</form>

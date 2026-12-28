@@ -1,4 +1,5 @@
 from io import BytesIO
+from xml.sax.saxutils import escape
 
 from django.http import HttpResponse
 from reportlab.lib import colors
@@ -9,6 +10,54 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 
 from company.models import Company_profile, Company_user
 from erp.utils.csv_export import csv_response
+
+
+def party_ledger_story(company_id, party, ledger, start=None, end=None):
+    name, _, address = company_header(company_id)
+    styles = getSampleStyleSheet()
+    center = ParagraphStyle("LedgerCenter", parent=styles["Normal"], alignment=1, leading=13)
+    small = ParagraphStyle("LedgerCell", parent=styles["Normal"], fontSize=9, leading=11)
+
+    def paragraph(value, style=small):
+        return Paragraph(escape(str(value or "")).replace("\n", "<br/>"), style)
+
+    story = [paragraph(name, center), paragraph(address, center), Spacer(1, 8),
+             paragraph(party.name, center), paragraph("Ledger Account", center),
+             paragraph(", ".join(filter(None, [party.address, party.city, party.state])), center),
+             Spacer(1, 8)]
+    period = f"{start.strftime('%d-%b-%y') if start else 'Beginning'} to {end.strftime('%d-%b-%y') if end else 'Present'}"
+    story.extend([paragraph(period, center), Spacer(1, 10)])
+    data = [["Date", "Particulars", "Vch Type", "Vch No.", "Debit", "Credit"]]
+
+    def amount(value):
+        return f"{value:,.2f}" if value else ""
+
+    opening = ledger["opening"]
+    if opening:
+        data.append(["", "Opening Balance", "", "", amount(max(opening, 0)), amount(max(-opening, 0))])
+    for row in ledger["rows"]:
+        data.append([row["date"].strftime("%d-%b-%y"), paragraph(row["particulars"]), row["type"],
+                     paragraph(row["reference"]), amount(row["debit"]), amount(row["credit"])])
+    debit = ledger["debit_total"] + max(opening, 0)
+    credit = ledger["credit_total"] + max(-opening, 0)
+    data.append(["", "Total", "", "", amount(debit), amount(credit)])
+    closing = ledger["closing"]
+    if closing:
+        data.append(["", "Closing Balance", "", "", amount(max(-closing, 0)), amount(max(closing, 0))])
+    data.append(["", "Grand Total", "", "", amount(max(debit, credit)), amount(max(debit, credit))])
+    table = Table(data, colWidths=[60, 145, 66, 95, 75, 75], repeatRows=1, hAlign="CENTER")
+    table.setStyle(TableStyle([
+        ("LINEBELOW", (0, 0), (-1, 0), 0.6, colors.black),
+        ("LINEABOVE", (4, -1), (-1, -1), 0.6, colors.black),
+        ("LINEBELOW", (4, -1), (-1, -1), 0.6, colors.black),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("ALIGN", (4, 1), (-1, -1), "RIGHT"),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ]))
+    story.append(table)
+    return story
 
 
 def company_header(company_id):

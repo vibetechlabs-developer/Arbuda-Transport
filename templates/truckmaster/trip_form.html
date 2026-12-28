@@ -25,7 +25,7 @@
     <div class="mb-3 col-sm-4"><label class="form-label">Status</label><select class="form-select" name="status"><option value="">Select</option>{% for c,l in obj.STATUS_CHOICES %}<option value="{{ c }}" {% if obj.status == c %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
     <div class="mb-3 col-sm-4 form-check mt-4"><input class="form-check-input" type="checkbox" name="is_empty_return" {% if obj.is_empty_return %}checked{% endif %}><label class="form-check-label">Empty return</label></div>
     <div class="mb-3 col-12"><label class="form-label">Notes</label><textarea class="form-control" name="notes">{{ obj.notes|default_if_none:'' }}</textarea></div>
-    <div class="col-12"><button class="btn btn-primary">Save</button> <a class="btn btn-outline-secondary" href="{% url 'tm-trip-list' %}">Back</a></div>
+    <div class="col-12"><button class="btn btn-primary">Save</button> <a class="btn btn-outline-secondary" href="{% url 'tm-trip-detail' obj.pk %}">Back</a></div>
   </form></div></div>
 </div>
 {% endblock %}
