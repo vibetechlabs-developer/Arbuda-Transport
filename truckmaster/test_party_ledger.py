@@ -5,7 +5,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from company.models import Company_user
-from .models import DieselEntry, Driver, DriverAdvance, LoanEmiPayment, Party, PaymentEntry, Truck, TruckLoan
+from .models import DieselEntry, Driver, DriverAdvance, ExpenseCategory, ExpenseEntry, LoanEmiPayment, Party, PaymentEntry, Truck, TruckLoan
 from .party_ledger import build_party_ledger
 
 
@@ -39,6 +39,32 @@ class PartyLedgerTests(TestCase):
         self.assertEqual(period["opening"], Decimal("-1000"))
         self.assertEqual(period["debit_total"], Decimal("600"))
         self.assertEqual(period["closing"], Decimal("-400"))
+
+    def test_bank_mode_does_not_clear_diesel_or_truck_expense(self):
+        from .views import _diesel_bills, _expense_bills
+
+        self.payment.soft_delete()
+        self.bill.payment_mode = "bank"
+        self.bill.save()
+        category = ExpenseCategory.objects.create(company_id=self.company, code="test-parking", name="Parking")
+        expense = ExpenseEntry.objects.create(
+            company_id=self.company, truck=self.truck, category=category, expense_party=self.party,
+            expense_date=date(2026, 4, 2), amount=Decimal("200"), payment_mode="bank", bill_number="E1",
+        )
+        ledger = build_party_ledger(self.company.pk, self.party)
+        self.assertEqual([r["type"] for r in ledger["rows"]], ["Expenses", "Expenses"])
+        self.assertEqual(_diesel_bills(self.company.pk).get(pk=self.bill.pk).balance, Decimal("1000"))
+        self.assertEqual(_expense_bills(self.company.pk).get(pk=expense.pk).balance, Decimal("200"))
+        response = self.client.post(reverse("tm-outstanding-clear"), {
+            "direction": "pay", "source_ids": [f"diesel:{self.bill.pk}", f"expense:{expense.pk}"],
+            "cleared_date": "2026-04-06", "payment_mode": "bank",
+        })
+        self.assertEqual(response.status_code, 302)
+        ledger = build_party_ledger(self.company.pk, self.party)
+        self.assertEqual([r["type"] for r in ledger["rows"]], ["Expenses", "Expenses", "Payment", "Payment"])
+        self.assertEqual(ledger["closing"], Decimal("0"))
+        self.assertEqual(_diesel_bills(self.company.pk).get(pk=self.bill.pk).balance, 0)
+        self.assertEqual(_expense_bills(self.company.pk).get(pk=expense.pk).balance, 0)
 
     def test_ledger_page_and_pdf(self):
         self.assertContains(self.client.get(reverse("tm-party-ledger", args=[self.party.pk])), "Closing balance")

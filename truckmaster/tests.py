@@ -425,7 +425,7 @@ class TruckMasterModelTests(TestCase):
         self.assertEqual(bill.total_amount, 4500)
         self.assertEqual(self.client.post(url, {**data, "bill_number": "FUEL-2", "payment_mode": "cash"}).status_code, 302)
         bills = _diesel_bills(self.company.pk)
-        self.assertEqual(bills.get(bill_number="FUEL-2").balance, 0)
+        self.assertEqual(bills.get(bill_number="FUEL-2").balance, 4500)
         listing = reverse("tm-payment-list")
         self.assertNotContains(self.client.get(listing, {"party_type": "income"}), "FUEL-1")
         result = self.client.get(listing, {"expense_category": "diesel"})
@@ -433,7 +433,7 @@ class TruckMasterModelTests(TestCase):
         self.assertContains(result, "4500.00")
         pay = reverse("tm-payment-form") + f"?expense_category=diesel&diesel={bill.pk}"
         self.assertContains(self.client.get(pay), "FUEL-1")
-        self.assertNotContains(self.client.get(pay), "FUEL-2")
+        self.assertContains(self.client.get(pay), "FUEL-2")
         payment = dict(payment_date="2026-02-02", party=pump.pk, diesel=bill.pk, amount="1500", payment_mode="upi")
         self.assertEqual(self.client.post(pay, payment).status_code, 302)
         self.assertEqual(bills.get(pk=bill.pk).balance, 3000)
