@@ -201,7 +201,6 @@ def voucher_month_pdf(ctx, filename):
     for e in ctx.get("truck_exp_rows") or []:
         data.append(["", e["name"], "", _a(e["amount"]), "", "", "", "", "", _a(e["amount"]), ""])
     data.append(["", "", "", "", "", "", "", "", "", _a(ctx.get("truck_exp_total"), True), ""])
-    data.append(["FAST TAG STATEMENT (BANK)", "", "", "", "", "", "", "", "", _a(ctx.get("fastag_total"), True), ""])
     data.append(["NET TOTAL", "", "", "", "", "", "", "", "", _a(ctx.get("net"), True), ""])
     spans = []
     daily_total = len(ctx["rows"]) + 1
@@ -230,7 +229,7 @@ def voucher_month_pdf(ctx, filename):
     story = [
         _title(ctx.get("company_name") or ""),
         _sub(ctx.get("truck_no") or ""),
-        _sub(f"{ctx.get('date_range') or ''}   VOUCHER REPORT"),
+        _sub(f"{ctx.get('date_range') or ''}   CASH VOUCHER REPORT"),
         Spacer(1, 6),
         tbl,
     ]

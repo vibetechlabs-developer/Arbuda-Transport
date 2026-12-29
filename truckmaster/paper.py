@@ -1,5 +1,6 @@
 from calendar import monthrange
 from collections import defaultdict
+from copy import copy
 from datetime import date, timedelta
 
 from django.utils import timezone
@@ -8,14 +9,16 @@ from truckmaster.models import (
     DieselEntry,
     DriverAdvance,
     DriverAttendance,
+    DriverSalary,
     ExpenseEntry,
     LoadingEntry,
     MaintenanceEntry,
+    PaymentEntry,
     TransportInvoice,
     Trip,
     UnloadingEntry,
 )
-from truckmaster.services import d2, period_tolls, pnl_matrix, truck_salaries, ZERO
+from truckmaster.services import d2, period_tolls, pnl_matrix, ZERO
 
 
 def month_bounds(year, month):
@@ -245,26 +248,32 @@ def voucher_month_context(company_id, truck, start, end):
     for t in trips:
         trips_by_day[t.trip_date].append(t)
 
-    loadings = list(LoadingEntry.objects.for_company(company_id).filter(truck=truck, entry_date__gte=start, entry_date__lte=end))
-    unloadings = list(UnloadingEntry.objects.for_company(company_id).filter(truck=truck, entry_date__gte=start, entry_date__lte=end))
-    expenses = list(
-        ExpenseEntry.objects.for_company(company_id)
-        .filter(truck=truck, expense_date__gte=start, expense_date__lte=end)
-        .select_related("category")
-    )
-    tolls = list(period_tolls(company_id, start, end).filter(truck=truck))
-    diesel = list(DieselEntry.objects.for_company(company_id).filter(truck=truck, entry_date__gte=start, entry_date__lte=end).order_by("entry_date"))
-    maint = list(MaintenanceEntry.objects.for_company(company_id).filter(truck=truck, entry_date__gte=start, entry_date__lte=end).order_by("entry_date"))
+    # Loading and unloading records have no payment information. Cash expenses
+    # for these categories are included through their cleared expense bills.
+    expenses = []
+    diesel = []
+    payments = PaymentEntry.objects.for_company(company_id).filter(
+        payment_mode="cash", payment_date__gte=start, payment_date__lte=end,
+    ).select_related("expense__category", "diesel").order_by("payment_date", "pk")
+    for payment in payments:
+        if payment.expense_id and payment.expense.truck_id == truck.pk:
+            entry = copy(payment.expense)
+            entry.expense_date = payment.payment_date
+            entry.amount = payment.amount
+            expenses.append(entry)
+        elif payment.diesel_id and payment.diesel.truck_id == truck.pk:
+            entry = copy(payment.diesel)
+            entry.entry_date = payment.payment_date
+            entry.total_amount = payment.amount
+            diesel.append(entry)
+    tolls = list(period_tolls(company_id, start, end).filter(truck=truck, payment_mode="cash", is_fastag=False))
+    maint = list(MaintenanceEntry.objects.for_company(company_id).filter(
+        truck=truck, payment_mode="cash", entry_date__gte=start, entry_date__lte=end,
+    ).order_by("entry_date"))
 
     load_by_day = defaultdict(lambda: ZERO)
     unload_by_day = defaultdict(lambda: ZERO)
     labour_by_day = defaultdict(lambda: ZERO)
-    for r in loadings:
-        load_by_day[r.entry_date] += d2(r.loading_charges)
-        labour_by_day[r.entry_date] += d2(r.labour_charges)
-    for r in unloadings:
-        unload_by_day[r.entry_date] += d2(r.unloading_charges)
-        labour_by_day[r.entry_date] += d2(r.labour_charges)
 
     comm_by_day = defaultdict(lambda: ZERO)
     toll_by_day = defaultdict(lambda: ZERO)
@@ -295,7 +304,7 @@ def voucher_month_context(company_id, truck, start, end):
             day_days.add(e.expense_date)
         elif code in ("other", "challan", "rto") or (e.trip_id and code != "fastag"):
             other_by_day[e.expense_date] += d2(e.amount)
-        elif code != "fastag":
+        else:
             truck_exp_groups[name] += d2(e.amount)
 
     for t in tolls:
@@ -397,16 +406,24 @@ def voucher_month_context(company_id, truck, start, end):
     parts_repairs = [m for m in maint if d2(m.spare_parts_cost)]
     labour_repair_total = d2(sum((x.labour_charges or 0) for x in maint))
     parts_total = d2(sum((x.spare_parts_cost or 0) for x in maint))
-    for truck_id, salary in truck_salaries(company_id, start, end):
+    salaries = DriverSalary.objects.for_company(company_id).filter(
+        payment_mode="cash", payment_date__gte=start, payment_date__lte=end, paid_amount__gt=0,
+    ).select_related("driver")
+    for salary in salaries:
+        truck_id = salary.driver.assigned_truck_id
+        if not truck_id:
+            trip = Trip.objects.for_company(company_id).filter(
+                driver_id=salary.driver_id, trip_date__gte=start, trip_date__lte=end,
+            ).first()
+            truck_id = trip.truck_id if trip else None
         if truck_id == truck.pk:
-            truck_exp_groups["DRIVER SALARY"] += salary
+            truck_exp_groups["DRIVER SALARY"] += salary.paid_amount
     extra_repairs = sum((m.other_charges for m in maint), ZERO)
     if extra_repairs:
         truck_exp_groups["OTHER MAINTENANCE"] += extra_repairs
     truck_exp_rows = [{"name": k, "amount": v} for k, v in sorted(truck_exp_groups.items())]
     truck_exp_total = d2(sum(v for v in truck_exp_groups.values()))
-    fastag_total = d2(sum((x.amount or 0) for x in tolls if x.is_fastag))
-    fastag_total += sum((e.amount for e in expenses if e.category.code == "fastag"), ZERO)
+    fastag_total = ZERO
     net = (
         totals["total"]
         + day_exp

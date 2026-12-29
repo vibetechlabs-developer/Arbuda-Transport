@@ -6,7 +6,7 @@
 <div class="sheet-head">
   <h1>{{ company_name }}</h1>
   <h2>{{ truck_no }}</h2>
-  <h2>{{ date_range }} &nbsp; VOUCHER REPORT</h2>
+  <h2>{{ date_range }} &nbsp; CASH VOUCHER REPORT</h2>
 </div>
 <table class="sheet">
   <tr>
@@ -90,11 +90,6 @@
   </tr>
   {% endfor %}
   <tr><td colspan="9">Subtotal</td><td class="num b">{{ truck_exp_total|tm_amt:"0" }}</td><td></td></tr>
-  <tr>
-    <td colspan="9" class="b">FAST TAG STATEMENT (BANK)</td>
-    <td class="num b">{{ fastag_total|tm_amt:"0" }}</td>
-    <td></td>
-  </tr>
   <tr class="report-total">
     <td colspan="9">NET TOTAL</td>
     <td class="num">{{ net|tm_amt:"0" }}</td>
@@ -113,7 +108,6 @@
 <table class="sheet">
   <tr><th>Monthly expenses</th><th>Amount</th></tr>
   <tr><td>Subtotal excluding FASTag</td><td class="num">{{ subtotal|tm_amt:"0" }}</td></tr>
-  <tr><td>FASTag</td><td class="num">{{ fastag_total|tm_amt:"0" }}</td></tr>
   <tr class="report-total"><td>NET TOTAL</td><td class="num">{{ net|tm_amt:"0" }}</td></tr>
 </table>
 </div></div>

@@ -66,6 +66,31 @@ class PartyLedgerTests(TestCase):
         self.assertEqual(_diesel_bills(self.company.pk).get(pk=self.bill.pk).balance, 0)
         self.assertEqual(_expense_bills(self.company.pk).get(pk=expense.pk).balance, 0)
 
+    def test_monthly_voucher_only_includes_cash_paid_in_period(self):
+        from .paper import voucher_month_context
+
+        category = ExpenseCategory.objects.create(company_id=self.company, code="voucher-parking", name="Parking")
+        expense = ExpenseEntry.objects.create(
+            company_id=self.company, truck=self.truck, category=category, expense_party=self.party,
+            expense_date=date(2026, 3, 20), amount=Decimal("200"), payment_mode="bank",
+        )
+        for link, amount, mode, day in (
+            ({"diesel": self.bill}, "100", "cash", date(2026, 4, 6)),
+            ({"expense": expense}, "75", "cash", date(2026, 4, 7)),
+            ({"expense": expense}, "50", "bank", date(2026, 4, 8)),
+            ({"expense": expense}, "25", "cash", date(2026, 5, 1)),
+        ):
+            PaymentEntry.objects.create(company_id=self.company, party=self.party, amount=Decimal(amount),
+                                        payment_mode=mode, payment_date=day, **link)
+        ctx = voucher_month_context(self.company.pk, self.truck, date(2026, 4, 1), date(2026, 4, 30))
+        self.assertEqual(ctx["diesel_total"], Decimal("100"))
+        self.assertEqual(ctx["truck_exp_total"], Decimal("75"))
+        self.assertEqual(ctx["net"], Decimal("175"))
+        url = reverse("tm-paper-voucher")
+        params = {"truck": self.truck.pk, "year": 2026, "month": 4}
+        self.assertContains(self.client.get(url, params), "CASH VOUCHER REPORT")
+        self.assertTrue(self.client.get(url, {**params, "download": 1}).content.startswith(b"%PDF"))
+
     def test_ledger_page_and_pdf(self):
         self.assertContains(self.client.get(reverse("tm-party-ledger", args=[self.party.pk])), "Closing balance")
         response = self.client.get(reverse("tm-party-ledger-pdf", args=[self.party.pk]))

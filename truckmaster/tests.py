@@ -94,12 +94,12 @@ class TruckMasterModelTests(TestCase):
                     self.assertEqual(ctx["totals"]["received"], 3000)
                     self.assertEqual(ctx["lines"][0]["rent"], 300)
                 elif report == "voucher":
-                    self.assertEqual(ctx["net"], 685)
-                    self.assertEqual(ctx["subtotal"], 300)
+                    self.assertEqual(ctx["net"], 0)
+                    self.assertEqual(ctx["subtotal"], 0)
                     self.assertContains(response, "10.015")
                     self.assertContains(response, "20.03")
-                    self.assertEqual(ctx["totals"]["loading"], 150)
-                    self.assertEqual(ctx["totals"]["toll"], 50)
+                    self.assertEqual(ctx["totals"]["loading"], 0)
+                    self.assertEqual(ctx["totals"]["toll"], 0)
                 elif report == "vakara":
                     self.assertEqual(ctx["payments"], [("UPI", 6000)])
                 else:
