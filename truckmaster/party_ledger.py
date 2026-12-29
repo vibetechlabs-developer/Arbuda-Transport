@@ -35,19 +35,16 @@ def build_party_ledger(company_id, party, start=None, end=None):
         return {"cash": "Cash A/c", "bank": "Bank A/c", "upi": "UPI A/c",
                 "cheque": "Cheque A/c"}.get(mode, "Payment A/c")
 
-    def bill(day, title, ref, amount, mode, expense, cheque_settled=False):
+    def bill(day, title, ref, amount, expense):
         post(day, title, "Expenses" if expense else "Invoice", ref,
              debit=ZERO if expense else amount, credit=amount if expense else ZERO)
-        if mode in ("cash", "bank", "upi") or (mode == "cheque" and cheque_settled):
-            post(day, account(mode), "Payment" if expense else "Receipt", ref,
-                 debit=amount if expense else ZERO, credit=ZERO if expense else amount)
 
     for entry in DieselEntry.objects.for_company(company_id).filter(pump_party=party):
         bill(entry.entry_date, "Diesel Oil Expenses", entry.bill_number,
-             entry.total_amount, entry.payment_mode, True)
+             entry.total_amount, True)
     for entry in ExpenseEntry.objects.for_company(company_id).filter(expense_party=party).select_related("category"):
         bill(entry.expense_date, entry.category.name, entry.bill_number,
-             entry.amount, entry.payment_mode, True, cheque_settled=True)
+             entry.amount, True)
     invoices = list(TransportInvoice.objects.for_company(company_id).filter(party=party).exclude(status="cancelled"))
     invoice_refs = {entry.invoice_no for entry in invoices}
     for entry in invoices:

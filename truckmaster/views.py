@@ -303,20 +303,19 @@ def _party_categories(company_id):
 
 
 def _diesel_bills(company_id):
-    # Cash, bank, cheque and UPI purchases were settled at the pump.
+    paid = PaymentEntry.objects.for_company(company_id).filter(
+        diesel_id=OuterRef("pk"), is_deleted=False,
+    ).values("diesel_id").annotate(total=Sum("amount")).values("total")[:1]
     return DieselEntry.objects.for_company(company_id).select_related("pump_party", "truck").annotate(
-        paid_amount=Case(
-            When(payment_mode__in=["credit", "cheque"], then=Sum(
-                "payments__amount", filter=Q(payments__is_deleted=False, payments__company_id_id=company_id),
-                default=Decimal("0.00"),
-            )),
-            default=F("total_amount"),
+        paid_amount=Coalesce(
+            Subquery(paid, output_field=DecimalField(max_digits=14, decimal_places=2)),
+            Value(ZERO, output_field=DecimalField(max_digits=14, decimal_places=2)),
         ),
     ).annotate(balance=F("total_amount") - F("paid_amount")).order_by("-entry_date", "-pk")
 
 
 def _expense_bills(company_id):
-    """Credit truck expenses with live paid and outstanding totals."""
+    """Truck expenses with live paid and outstanding totals."""
     paid = PaymentEntry.objects.for_company(company_id).filter(
         expense_id=OuterRef("pk"), is_deleted=False,
     ).values("expense_id").annotate(total=Sum("amount")).values("total")[:1]
@@ -328,10 +327,7 @@ def _expense_bills(company_id):
             Value(Decimal("0.00"), output_field=DecimalField(max_digits=14, decimal_places=2)),
         ),
     ).annotate(
-        paid_amount=Case(
-            When(payment_mode="credit", then=F("credit_paid_amount")),
-            default=F("amount"), output_field=DecimalField(max_digits=14, decimal_places=2),
-        ),
+        paid_amount=F("credit_paid_amount"),
     ).annotate(balance=F("amount") - F("paid_amount")).order_by("-expense_date", "-pk")
 
 
@@ -367,6 +363,8 @@ def _list_view(request, model, template, title, columns, search_fields, date_fie
         extra = {"party_types": Party.PARTY_TYPES, "party_type": party_type}
     elif model == ExpenseEntry:
         qs = _expense_bills(company_id)
+    elif model == DieselEntry:
+        qs = _diesel_bills(company_id)
     elif model == PaymentEntry:
         extra = {}
         party_type, category = "", None
@@ -1349,7 +1347,7 @@ def diesel_form(request, pk=None):
                 if pk:
                     locked = DieselEntry.objects.for_company(company_id).select_for_update().get(pk=pk)
                     paid = locked.payments.filter(is_deleted=False).aggregate(total=Sum("amount"))["total"]
-                    if paid and (locked.pump_party_id != obj.pump_party_id or obj.payment_mode not in ("credit", "cheque")
+                    if paid and (locked.pump_party_id != obj.pump_party_id
                                  or d2(obj.litres * obj.rate_per_litre) < paid):
                         raise ValueError("This bill has payments. Keep the pump and Credit mode, and check the total.")
                 obj.save()
@@ -1404,9 +1402,8 @@ def expense_form(request, pk=None):
                 paid = obj.payments.filter(is_deleted=False).aggregate(total=Sum("amount"))["total"] or ZERO
                 original = ExpenseEntry.objects.for_company(company_id).get(pk=pk)
                 if paid and (form.cleaned_data["amount"] < paid
-                             or form.cleaned_data["expense_party"] != original.expense_party
-                             or form.cleaned_data["payment_mode"] != "credit"):
-                    form.add_error(None, "Keep the expense party and Credit mode, and do not reduce the amount below payments.")
+                             or form.cleaned_data["expense_party"] != original.expense_party):
+                    form.add_error(None, "Keep the expense party and do not reduce the amount below payments.")
                     return render(request, "truckmaster/expense_form.html", _base_ctx(
                         request, obj=obj, is_edit=True, edit_form=form, categories=categories, other_id=other_id,
                     ))
@@ -2084,21 +2081,6 @@ def _payment_history_rows(company_id):
             entry.party.name, key, category, entry.description, entry.reference_no, entry.amount,
             entry.get_payment_mode_display())
 
-    for bill in DieselEntry.objects.for_company(company_id).filter(
-        payment_mode__in=["cash", "bank", "upi"]
-    ).select_related("pump_party"):
-        add(f"diesel:{bill.pk}", bill.entry_date, "pay",
-            bill.pump_party.name if bill.pump_party else bill.pump_name,
-            "diesel", "Diesel", "Diesel bill (paid on entry)", bill.bill_number,
-            bill.total_amount, bill.get_payment_mode_display())
-
-    for bill in ExpenseEntry.objects.for_company(company_id).exclude(payment_mode="credit").select_related(
-        "expense_party", "category"
-    ):
-        add(f"expense:{bill.pk}", bill.expense_date, "pay",
-            bill.expense_party.name if bill.expense_party else bill.vendor_name,
-            f"expense:{bill.category_id}", bill.category.name, bill.description or bill.category.name,
-            bill.bill_number, bill.amount, bill.get_payment_mode_display())
     rows.sort(key=lambda row: (row.cleared_date, row.pk), reverse=True)
     return rows
 
@@ -2564,7 +2546,7 @@ def payment_form(request, pk=None):
     selected_invoices = list(outstanding.filter(pk__in=selected_invoice_ids).select_related("party"))
     selected_invoice_total = sum((d2(row.balance) for row in selected_invoices), Decimal("0.00"))
     bookings = Booking.objects.for_company(company_id).filter(party__in=parties)
-    bills = _diesel_bills(company_id).filter(pump_party__in=parties, payment_mode__in=["credit", "cheque"], balance__gt=0)
+    bills = _diesel_bills(company_id).filter(pump_party__in=parties, balance__gt=0)
     expense_bills = _expense_bills(company_id).filter(expense_party__in=parties, balance__gt=0)
     chosen = bills.filter(pk=_int(request.GET.get("diesel"))).first() if request.GET.get("diesel") else None
     selected_diesel_ids = [_int(value) for value in request.GET.getlist("diesel_ids") if _int(value)]
@@ -2631,7 +2613,7 @@ def payment_form(request, pk=None):
                         raise ValueError("Select truck expenses for one expense party only.")
                     locked_expenses = list(
                         ExpenseEntry.objects.for_company(company_id).select_for_update()
-                        .filter(pk__in=set(expense_ids), expense_party=obj.party, payment_mode="credit")
+                        .filter(pk__in=set(expense_ids), expense_party=obj.party)
                     )
                     if len(locked_expenses) != len(set(expense_ids)):
                         raise ValueError("One or more selected expenses are no longer outstanding for this party.")
@@ -2659,7 +2641,7 @@ def payment_form(request, pk=None):
                         raise ValueError("Select diesel bills for one pump only.")
                     locked_bills = list(
                         DieselEntry.objects.for_company(company_id).select_for_update()
-                        .filter(pk__in=set(diesel_ids), pump_party=obj.party, payment_mode__in=["credit", "cheque"])
+                        .filter(pk__in=set(diesel_ids), pump_party=obj.party)
                     )
                     if len(locked_bills) != len(set(diesel_ids)):
                         raise ValueError("One or more selected bills are no longer outstanding for this pump.")
@@ -2697,7 +2679,7 @@ def payment_form(request, pk=None):
                         raise ValueError("Select a valid outstanding truck expense.")
                     expense = get_object_or_404(
                         ExpenseEntry.objects.for_company(company_id).select_for_update(),
-                        pk=_int(request.POST["expense"]), expense_party=obj.party, payment_mode="credit",
+                        pk=_int(request.POST["expense"]), expense_party=obj.party,
                     )
                     balance_data = _expense_bills(company_id).get(pk=expense.pk)
                     if not obj.amount.is_finite() or obj.amount <= 0 or obj.amount > balance_data.balance or obj.amount != d2(obj.amount):
@@ -2710,7 +2692,7 @@ def payment_form(request, pk=None):
                         raise ValueError("Select an outstanding diesel bill for this pump.")
                     bill = get_object_or_404(
                         DieselEntry.objects.for_company(company_id).select_for_update(),
-                        pk=_int(request.POST["diesel"]), pump_party=obj.party, payment_mode__in=["credit", "cheque"],
+                        pk=_int(request.POST["diesel"]), pump_party=obj.party,
                     )
                     chosen = _diesel_bills(company_id).get(pk=bill.pk)
                     if not obj.amount.is_finite() or obj.amount <= 0 or obj.amount > chosen.balance or obj.amount != d2(obj.amount):
